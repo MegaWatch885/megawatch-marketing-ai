@@ -2,7 +2,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { createBrowserClient } from "@supabase/ssr";
 
 export default function ResetPasswordPage() {
@@ -61,8 +60,13 @@ export default function ResetPasswordPage() {
       }
 
       setSuccess(true);
+
       setPassword("");
       setConfirmPassword("");
+
+      // Redirect after successful password update.
+      window.location.replace("/dashboard");
+
     } catch {
       setError("Unable to reset password. Please try again.");
     } finally {
@@ -80,6 +84,7 @@ export default function ResetPasswordPage() {
           <h1 className="text-3xl font-bold text-gray-900">
             Reset Password
           </h1>
+
           <p className="mt-2 text-sm text-gray-500">
             Choose a new password for your account.
           </p>
@@ -95,18 +100,12 @@ export default function ResetPasswordPage() {
         )}
 
         {success && (
-          <div
+          <p
             role="status"
-            className="space-y-3 rounded-lg bg-green-50 p-3 text-sm text-green-700"
+            className="rounded-lg bg-green-50 p-3 text-sm text-green-700"
           >
-            <p>Your password has been updated successfully.</p>
-            <Link
-              href="/login"
-              className="inline-block font-semibold underline"
-            >
-              Go to Login
-            </Link>
-          </div>
+            Your password has been updated successfully. Redirecting to dashboard...
+          </p>
         )}
 
         {!success && (
@@ -165,4 +164,3 @@ export default function ResetPasswordPage() {
     </main>
   );
 }
-

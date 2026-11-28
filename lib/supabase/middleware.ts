@@ -34,29 +34,34 @@ export async function updateSession(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
 
- const publicRoutes = [
-  "/login",
-  "/signup",
-  "/forgot-password",
-  "/reset-password",
-  "/privacy-policy",
-];
+  const publicRoutes = [
+    "/login",
+    "/signup",
+    "/forgot-password",
+    "/reset-password",
+    "/privacy-policy",
+  ];
 
   const isPublicRoute = publicRoutes.some(
     (route) =>
       pathname === route || pathname.startsWith(`${route}/`)
   );
 
+  const isResetPassword = pathname === "/reset-password";
+  const isPrivacyPolicy = pathname === "/privacy-policy";
+
+  const isInstagramCallback =
+    pathname === "/api/instagram/callback";
+
+  const isLocalScheduler =
+    pathname === "/api/cron/publish";
+
+  const isApiRoute = pathname.startsWith("/api/");
+
   console.log("Middleware pathname:", pathname);
   console.log("User logged in:", !!user);
 
-  const isInstagramCallback = pathname === "/api/instagram/callback";
-  const isLocalScheduler = pathname === "/api/cron/publish";
-
-
-  // API requests should receive JSON 401 responses, not login-page redirects.
-  const isApiRoute = pathname.startsWith("/api/");
-
+  // Unauthenticated API requests receive JSON 401.
   if (
     !user &&
     isApiRoute &&
@@ -74,6 +79,7 @@ export async function updateSession(request: NextRequest) {
     );
   }
 
+  // Redirect unauthenticated users to login.
   if (
     !user &&
     !isPublicRoute &&
@@ -82,13 +88,22 @@ export async function updateSession(request: NextRequest) {
   ) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("next", pathname);
+
     return NextResponse.redirect(loginUrl);
   }
 
-  if (user && isPublicRoute) {
-    return NextResponse.redirect(new URL("/dashboard", request.url));
+  // Logged-in users should not revisit login/signup/forgot-password.
+  // Keep reset-password accessible for Supabase recovery sessions.
+  if (
+    user &&
+    isPublicRoute &&
+    !isResetPassword &&
+    !isPrivacyPolicy
+  ) {
+    return NextResponse.redirect(
+      new URL("/dashboard", request.url)
+    );
   }
 
   return supabaseResponse;
 }
-

@@ -31,12 +31,14 @@ export async function POST(request: Request) {
   let userId: string | null = null;
   let contentId: string | null = null;
 
-  // If a network failure happens after Facebook accepts the upload,
-  // do not automatically mark it failed or retry it.
+  // Once the start request is sent, a network failure may be ambiguous.
+  // Never automatically mark that attempt as retryable.
+  let facebookStartRequestSent = false;
   let facebookSessionStarted = false;
 
   try {
     const supabase = await createClient();
+
     const {
       data: { user },
       error: authError,
@@ -78,6 +80,7 @@ export async function POST(request: Request) {
       );
     }
 
+    // Verify content ownership.
     const { data: content, error: contentError } = await supabaseAdmin
       .from("content")
       .select("id, title, storage_key, user_id")
@@ -92,6 +95,7 @@ export async function POST(request: Request) {
       );
     }
 
+    // Get the connected Facebook Page token.
     const { data: connection, error: connectionError } =
       await supabaseAdmin
         .from("facebook_connections")
@@ -107,8 +111,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // Do not start another publish while this content has an active
-    // Facebook publication record.
+    // Check existing publication history.
     const { data: existing, error: existingError } = await supabaseAdmin
       .from("platform_publications")
       .select("id, status, platform_media_id, platform_video_id")
@@ -118,7 +121,10 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     if (existingError) {
-      console.error("Facebook publication lookup failed:", existingError.message);
+      console.error(
+        "Facebook publication lookup failed:",
+        existingError.message
+      );
 
       return NextResponse.json(
         { error: "Could not check Facebook publication history." },
@@ -142,6 +148,7 @@ export async function POST(request: Request) {
       );
     }
 
+    // Download the video before claiming the publication.
     const { data: videoBlob, error: downloadError } =
       await supabaseAdmin.storage
         .from("content-media")
@@ -161,7 +168,7 @@ export async function POST(request: Request) {
       );
     }
 
-
+    // Atomically claim the Facebook publication.
     const { data: claimRows, error: claimError } = await supabaseAdmin.rpc(
       "claim_platform_publication",
       {
@@ -175,7 +182,10 @@ export async function POST(request: Request) {
     );
 
     if (claimError) {
-      console.error("Facebook publication claim failed:", claimError.message);
+      console.error(
+        "Facebook publication claim failed:",
+        claimError.message
+      );
 
       return NextResponse.json(
         { error: "Could not safely claim this Facebook publication." },
@@ -199,14 +209,19 @@ export async function POST(request: Request) {
 
     publicationId = claim.publication_id;
 
-
-
     const accessToken = connection.access_token;
     const graphBase = `https://graph.facebook.com/${GRAPH_VERSION}`;
 
-    // Phase 1: Start the Facebook Reel upload session.
+    // --------------------------------------------------
+    // PHASE 1: Start Facebook Reel upload session.
+    // --------------------------------------------------
+
     const startUrl = new URL(`${graphBase}/${PAGE_ID}/video_reels`);
     startUrl.searchParams.set("upload_phase", "start");
+
+    // Set this BEFORE fetch. Facebook might accept the request
+    // even if our server never receives the response.
+    facebookStartRequestSent = true;
 
     const startResponse = await fetch(startUrl, {
       method: "POST",
@@ -218,34 +233,58 @@ export async function POST(request: Request) {
 
     if (!startResponse.ok) {
       const error = await readGraphError(startResponse);
+
       console.error("Facebook Reel start failed:", error);
 
-      await supabaseAdmin
+      // A server error or timeout response may leave the result
+      // uncertain. Keep it blocked from automatic retry.
+      const uncertainStart =
+        startResponse.status >= 500 || startResponse.status === 408;
+
+      const { error: updateError } = await supabaseAdmin
         .from("platform_publications")
         .update({
-          status: "failed",
-          error_message: error.message.slice(0, 1000),
+          status: uncertainStart ? "processing" : "failed",
+          error_message: (
+            uncertainStart
+              ? "Facebook upload start returned an uncertain response. Verify manually before retrying. "
+              : "Facebook rejected the upload start request. "
+          ) + error.message.slice(0, 700),
           updated_at: new Date().toISOString(),
         })
-        .eq("id", publicationId);
+        .eq("id", publicationId)
+        .eq("user_id", user.id)
+        .eq("platform", "facebook");
+
+      if (updateError) {
+        console.error(
+          "Facebook start failure history update failed:",
+          updateError.message
+        );
+      }
 
       return NextResponse.json(
-        { error: error.message },
+        {
+          success: false,
+          status: uncertainStart ? "processing" : "failed",
+          error: uncertainStart
+            ? "Facebook's upload start result is uncertain. Verify before retrying."
+            : error.message,
+        },
         { status: 502 }
       );
     }
 
-
     const startData = (await startResponse.json().catch(() => null)) as
       | {
-        video_id?: string;
-        upload_url?: string;
-      }
+          video_id?: string;
+          upload_url?: string;
+        }
       | null;
 
     if (!startData?.video_id || !startData.upload_url) {
-      // Facebook may have created a session even though the response
-      // is incomplete. Keep the publication blocked from automatic retry.
+      // Facebook may have created a session even though its response
+      // does not contain all the required fields.
       await supabaseAdmin
         .from("platform_publications")
         .update({
@@ -253,7 +292,7 @@ export async function POST(request: Request) {
           platform_media_id: startData?.video_id ?? null,
           platform_video_id: startData?.video_id ?? null,
           error_message:
-            "Facebook returned an incomplete upload session. Verify the Facebook publication before retrying.",
+            "Facebook returned an incomplete upload session. Verify manually before retrying.",
           updated_at: new Date().toISOString(),
         })
         .eq("id", publicationId)
@@ -266,7 +305,9 @@ export async function POST(request: Request) {
           status: "processing",
           error:
             "Facebook returned an incomplete upload session. Verify status before retrying.",
-          ...(startData?.video_id ? { videoId: startData.video_id } : {}),
+          ...(startData?.video_id
+            ? { videoId: startData.video_id }
+            : {}),
         },
         { status: 502 }
       );
@@ -275,8 +316,10 @@ export async function POST(request: Request) {
     videoId = startData.video_id;
     facebookSessionStarted = true;
 
+    // --------------------------------------------------
+    // PHASE 2: Upload video binary to Facebook.
+    // --------------------------------------------------
 
-    // Phase 2: Upload the binary to the URL returned by Facebook.
     const uploadResponse = await fetch(startData.upload_url, {
       method: "POST",
       headers: {
@@ -291,6 +334,7 @@ export async function POST(request: Request) {
 
     if (!uploadResponse.ok) {
       const error = await readGraphError(uploadResponse);
+
       console.error("Facebook Reel upload failed:", error);
 
       await supabaseAdmin
@@ -298,24 +342,34 @@ export async function POST(request: Request) {
         .update({
           status: "processing",
           platform_media_id: videoId,
+          platform_video_id: videoId,
           error_message:
-            "Upload result needs checking before retrying. " +
+            "Upload result needs verification before retrying. " +
             error.message.slice(0, 800),
           updated_at: new Date().toISOString(),
         })
-        .eq("id", publicationId);
+        .eq("id", publicationId)
+        .eq("user_id", user.id)
+        .eq("platform", "facebook");
 
       return NextResponse.json(
         {
-          error: "Facebook upload did not complete clearly. Check status before retrying.",
+          success: false,
+          status: "processing",
+          error:
+            "Facebook upload did not complete clearly. Check status before retrying.",
           videoId,
         },
         { status: 502 }
       );
     }
 
-    // Phase 3: Request publication.
+    // --------------------------------------------------
+    // PHASE 3: Request Facebook Reel publication.
+    // --------------------------------------------------
+
     const finishUrl = new URL(`${graphBase}/${PAGE_ID}/video_reels`);
+
     finishUrl.searchParams.set("upload_phase", "finish");
     finishUrl.searchParams.set("video_id", videoId);
     finishUrl.searchParams.set("video_state", "PUBLISHED");
@@ -334,6 +388,7 @@ export async function POST(request: Request) {
 
     if (!finishResponse.ok) {
       const error = await readGraphError(finishResponse);
+
       console.error("Facebook Reel finish failed:", error);
 
       await supabaseAdmin
@@ -341,16 +396,22 @@ export async function POST(request: Request) {
         .update({
           status: "processing",
           platform_media_id: videoId,
+          platform_video_id: videoId,
           error_message:
             "Finish request needs verification before retrying. " +
             error.message.slice(0, 800),
           updated_at: new Date().toISOString(),
         })
-        .eq("id", publicationId);
+        .eq("id", publicationId)
+        .eq("user_id", user.id)
+        .eq("platform", "facebook");
 
       return NextResponse.json(
         {
-          error: "Facebook's final publish result is uncertain. Check Facebook before retrying.",
+          success: false,
+          status: "processing",
+          error:
+            "Facebook's final publish result is uncertain. Check Facebook before retrying.",
           videoId,
         },
         { status: 502 }
@@ -367,24 +428,29 @@ export async function POST(request: Request) {
         .from("platform_publications")
         .update({
           status: "processing",
-          platform_media_id: videoId,
+          platform_media_id: finishData.post_id || videoId,
+          platform_video_id: videoId,
           error_message: "Facebook did not confirm publication.",
           updated_at: new Date().toISOString(),
         })
-        .eq("id", publicationId);
+        .eq("id", publicationId)
+        .eq("user_id", user.id)
+        .eq("platform", "facebook");
 
       return NextResponse.json(
         {
-          error: "Facebook did not confirm publication. Verify status before retrying.",
+          success: false,
+          status: "processing",
+          error:
+            "Facebook did not confirm publication. Verify status before retrying.",
           videoId,
         },
         { status: 502 }
       );
     }
 
-    // Facebook accepted the publish request. Processing can continue
-    // asynchronously, so don't mark it published yet.
-
+    // Facebook accepted the publish request.
+    // Processing may continue asynchronously.
     const { error: updateError } = await supabaseAdmin
       .from("platform_publications")
       .update({
@@ -394,18 +460,23 @@ export async function POST(request: Request) {
         error_message: null,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", publicationId);
-
+      .eq("id", publicationId)
+      .eq("user_id", user.id)
+      .eq("platform", "facebook");
 
     if (updateError) {
-      console.error("Facebook history update failed:", updateError.message);
+      console.error(
+        "Facebook history update failed:",
+        updateError.message
+      );
 
       return NextResponse.json(
         {
           success: true,
           status: "processing",
           videoId,
-          warning: "Facebook accepted the request, but publication history needs reconciliation.",
+          warning:
+            "Facebook accepted the request, but publication history needs reconciliation.",
         },
         { status: 200 }
       );
@@ -428,25 +499,37 @@ export async function POST(request: Request) {
 
     console.error("Facebook Reel route error:", safeMessage);
 
-    if (publicationId) {
-      await supabaseAdmin
+    if (publicationId && userId) {
+      const uncertain =
+        facebookStartRequestSent || facebookSessionStarted;
+
+      const { error: updateError } = await supabaseAdmin
         .from("platform_publications")
         .update({
-          status: facebookSessionStarted ? "processing" : "failed",
+          status: uncertain ? "processing" : "failed",
           platform_media_id: videoId,
-          error_message: facebookSessionStarted
-            ? "Request interrupted after the Facebook upload session started. Verify before retrying."
-            : "Request failed before a Facebook upload session was confirmed.",
+          platform_video_id: videoId,
+          error_message: uncertain
+            ? "Facebook upload start or a later request was interrupted. The result is uncertain. Verify manually before retrying."
+            : "Request failed before the Facebook upload start request was sent.",
           updated_at: new Date().toISOString(),
         })
         .eq("id", publicationId)
         .eq("user_id", userId)
         .eq("platform", "facebook");
+
+      if (updateError) {
+        console.error(
+          "Facebook failure history update failed:",
+          updateError.message
+        );
+      }
     }
 
     return NextResponse.json(
       {
-        error: "An unexpected error occurred while publishing the Reel.",
+        error:
+          "An unexpected error occurred while publishing the Reel.",
         ...(videoId ? { videoId } : {}),
       },
       { status: 500 }

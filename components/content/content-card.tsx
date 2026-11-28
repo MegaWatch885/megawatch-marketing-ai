@@ -230,8 +230,8 @@ export default function ContentCard({ item }: Props) {
         );
       }
 
-      // Instagram accepted the request but is still processing
-      if (platform === "instagram" && result?.processing === true) {
+      // Instagram accepted the request but is still processing.
+      if (platform === "instagram" && response.status === 202) {
         setPublishMessage(
           "Instagram is processing this Reel. Please do not submit it again yet."
         );
@@ -294,13 +294,12 @@ export default function ContentCard({ item }: Props) {
           type="button"
           onClick={() => handlePublish(platform)}
           disabled={disabled}
-          className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition disabled:cursor-not-allowed ${
-            isPublished
+          className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition disabled:cursor-not-allowed ${isPublished
               ? "bg-green-100 text-green-800"
               : disabled
                 ? "bg-gray-200 text-gray-500"
                 : "bg-blue-600 text-white hover:bg-blue-700"
-          }`}
+            }`}
         >
           {buttonLabel}
         </button>
@@ -407,10 +406,10 @@ export default function ContentCard({ item }: Props) {
           <p className="mt-1 text-sm font-medium">
             {item.scheduled_for
               ? new Date(item.scheduled_for).toLocaleString("en-IN", {
-                  timeZone: "Asia/Kolkata",
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })
+                timeZone: "Asia/Kolkata",
+                dateStyle: "medium",
+                timeStyle: "short",
+              })
               : "Not Scheduled"}
           </p>
         </div>

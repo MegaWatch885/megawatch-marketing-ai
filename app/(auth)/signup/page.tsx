@@ -3,11 +3,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+
 import { createBrowserClient } from "@supabase/ssr";
 
 export default function SignupPage() {
-  const router = useRouter();
+
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -20,6 +20,7 @@ export default function SignupPage() {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   );
+
 
   async function handleSignup(
     e: React.FormEvent<HTMLFormElement>
@@ -53,8 +54,8 @@ export default function SignupPage() {
 
       if (data.session) {
         setSuccess("Account created successfully!");
-        router.replace("/dashboard");
-        router.refresh();
+
+        window.location.replace("/dashboard");
         return;
       }
 
@@ -67,6 +68,7 @@ export default function SignupPage() {
       setLoading(false);
     }
   }
+
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-gray-100 px-4 py-8">

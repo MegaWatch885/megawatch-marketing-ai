@@ -102,6 +102,46 @@ id,
 
   const items = data || [];
 
+  // Only show Instagram failures explicitly confirmed safe to retry.
+  const { data: publicationRows, error: publicationError } =
+    await supabase
+      .from("content_publications")
+      .select(`
+        id,
+        content_id,
+        status,
+        retry_safe,
+        manual_review_required,
+        error_message,
+        attempt_count,
+        updated_at
+      `)
+      .eq("platform", "instagram")
+      .eq("status", "failed")
+      .eq("retry_safe", true)
+      .eq("manual_review_required", false)
+      .order("updated_at", { ascending: false })
+      .limit(5);
+
+  if (publicationError) throw publicationError;
+
+  const contentById = new Map(
+    items.map((item) => [item.id, item])
+  );
+
+  const retryablePublications = (publicationRows || [])
+    .map((publication) => ({
+      ...publication,
+      title:
+        contentById.get(publication.content_id)?.title ||
+        "Untitled content",
+    }))
+    .filter((publication) =>
+      contentById.has(publication.content_id)
+    );
+
+
+
   // Latest real Instagram performance snapshot per content
   const { data: performanceRows, error: performanceError } =
     await supabase
@@ -277,6 +317,7 @@ id,
   return {
     total: items.length,
     instagramPerformance,
+    retryablePublications,
 
     uploaded: items.filter(
       (item) => item.status === "uploaded"

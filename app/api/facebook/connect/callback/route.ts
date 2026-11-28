@@ -9,11 +9,7 @@ const GRAPH_VERSION = "v26.0";
 const EXPECTED_PAGE_ID = "1347260108473147";
 
 function dashboardRedirect(request: NextRequest, status: string) {
-  const url = new URL(
-    "/dashboard",
-    process.env.FACEBOOK_REDIRECT_URI!
-  );
-
+  const url = new URL("/dashboard", request.url);
   url.searchParams.set("facebook", status);
   return NextResponse.redirect(url);
 }

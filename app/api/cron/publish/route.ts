@@ -8,8 +8,17 @@ export const maxDuration = 90;
 
 const CLAIM_TIMEOUT_MS = 5 * 60 * 1000;
 
+type ClaimedItem = {
+  id: string;
+  user_id: string;
+  title: string | null;
+};
+
 export async function POST(request: NextRequest) {
+  let claimedItem: ClaimedItem | null = null;
+
   try {
+    // Authenticate the scheduler request.
     const secret = process.env.LOCAL_SCHEDULER_SECRET;
 
     if (!secret) {
@@ -19,9 +28,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (
-      request.headers.get("authorization") !== `Bearer ${secret}`
-    ) {
+    if (request.headers.get("authorization") !== `Bearer ${secret}`) {
       return NextResponse.json(
         { success: false, error: "Unauthorized." },
         { status: 401 }
@@ -30,10 +37,13 @@ export async function POST(request: NextRequest) {
 
     const now = new Date();
     const nowIso = now.toISOString();
+
     const staleBefore = new Date(
       now.getTime() - CLAIM_TIMEOUT_MS
     ).toISOString();
 
+    // Find due content candidates. The RPC makes the final atomic
+    // decision about whether a publication can be claimed.
     const { data: dueItems, error: queryError } = await supabaseAdmin
       .from("content")
       .select(
@@ -66,95 +76,331 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Process one Reel per invocation.
-    const item = dueItems[0];
+    // Process one candidate per invocation.
+    for (const item of dueItems) {
+      const { data: claimSucceeded, error: claimError } =
+        await supabaseAdmin.rpc("claim_instagram_publication", {
+          p_content_id: item.id,
+          p_mode: "cron",
+        });
 
-    // Conditional update acts as a claim: only one request can claim
-    // the same item while its publishing_started_at is fresh.
-    let claimQuery = supabaseAdmin
-      .from("content")
-      .update({
-        publishing_started_at: nowIso,
-        publishing_error: null,
-      })
-      .eq("id", item.id)
-      .eq("status", "scheduled");
+      if (claimError) {
+        console.error(
+          "Instagram atomic claim failed:",
+          claimError.message
+        );
 
-    if (item.publishing_started_at) {
-      claimQuery = claimQuery.lt(
-        "publishing_started_at",
-        staleBefore
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Could not safely claim the Instagram publication.",
+          },
+          { status: 500 }
+        );
+      }
+
+      if (claimSucceeded !== true) {
+        // Never bypass the atomic claim.
+        continue;
+      }
+
+      claimedItem = {
+        id: item.id,
+        user_id: item.user_id,
+        title: item.title,
+      };
+
+      const result = await publishScheduledReel(item);
+
+      // --------------------------------------------
+      // SUCCESS
+      // --------------------------------------------
+      if (result.success) {
+        const publishedAt = new Date().toISOString();
+
+        const { error: syncError } = await supabaseAdmin
+          .from("content_publications")
+          .update({
+            status: "published",
+            platform_media_id: result.mediaId ?? null,
+            permalink: result.permalink ?? null,
+            error_message: null,
+            published_at: publishedAt,
+            publishing_started_at: null,
+            retry_safe: false,
+            manual_review_required: false,
+            updated_at: publishedAt,
+          })
+          .eq("content_id", item.id)
+          .eq("user_id", item.user_id)
+          .eq("platform", "instagram");
+
+        if (syncError) {
+          console.error(
+            "Could not sync published Instagram job:",
+            syncError.message
+          );
+        }
+
+        claimedItem = null;
+
+        return NextResponse.json({
+          success: true,
+          contentId: item.id,
+          title: item.title,
+          published: true,
+          mediaId: result.mediaId ?? null,
+          permalink: result.permalink ?? null,
+          warning: syncError
+            ? "Instagram published the Reel, but the publication record needs verification."
+            : result.error ?? undefined,
+        });
+      }
+
+      const errorMessage = result.error ?? "Publishing failed.";
+      const failedAt = new Date().toISOString();
+
+      const stillProcessing = errorMessage.includes(
+        "still processing the Reel"
       );
-    } else {
-      claimQuery = claimQuery.is("publishing_started_at", null);
-    }
 
-    const { data: claimed, error: claimError } = await claimQuery
-      .select("id")
-      .maybeSingle();
+      // --------------------------------------------
+      // AMBIGUOUS RESULT: MANUAL REVIEW
+      // --------------------------------------------
+      if (result.ambiguous) {
+        const reviewMessage =
+          "Instagram's publish result could not be confirmed. Check the Instagram account before retrying.";
 
-    if (claimError) {
-      console.error("Could not claim scheduled Reel:", claimError.message);
+        const { error: contentError } = await supabaseAdmin
+          .from("content")
+          .update({
+            publishing_error: reviewMessage,
+            publishing_started_at: failedAt,
+          })
+          .eq("id", item.id)
+          .eq("user_id", item.user_id);
 
-      return NextResponse.json(
-        { success: false, error: "Could not claim scheduled Reel." },
-        { status: 500 }
-      );
-    }
+        if (contentError) {
+          console.error(
+            "Could not save ambiguous content result:",
+            contentError.message
+          );
+        }
 
-    if (!claimed) {
+        const { error: publicationError } = await supabaseAdmin
+          .from("content_publications")
+          .update({
+            status: "processing",
+            error_message: reviewMessage,
+            publishing_started_at: failedAt,
+            retry_safe: false,
+            manual_review_required: true,
+            updated_at: failedAt,
+          })
+          .eq("content_id", item.id)
+          .eq("user_id", item.user_id)
+          .eq("platform", "instagram");
+
+        if (publicationError) {
+          console.error(
+            "Could not mark publication for manual review:",
+            publicationError.message
+          );
+        }
+
+        claimedItem = null;
+
+        return NextResponse.json({
+          success: false,
+          contentId: item.id,
+          title: item.title,
+          published: false,
+          ambiguous: true,
+          manualReviewRequired: true,
+          retrySafe: false,
+          error: reviewMessage,
+        });
+      }
+
+      // --------------------------------------------
+      // STILL PROCESSING: CHECK AGAIN LATER
+      // --------------------------------------------
+      if (stillProcessing) {
+        const { error: contentError } = await supabaseAdmin
+          .from("content")
+          .update({
+            publishing_error: errorMessage,
+            publishing_started_at: null,
+          })
+          .eq("id", item.id)
+          .eq("user_id", item.user_id)
+          .eq("status", "scheduled");
+
+        if (contentError) {
+          console.error(
+            "Could not reset processing claim:",
+            contentError.message
+          );
+        }
+
+        const { error: publicationError } = await supabaseAdmin
+          .from("content_publications")
+          .update({
+            status: "scheduled",
+            error_message: errorMessage,
+            publishing_started_at: null,
+            retry_safe: false,
+            manual_review_required: false,
+            updated_at: failedAt,
+          })
+          .eq("content_id", item.id)
+          .eq("user_id", item.user_id)
+          .eq("platform", "instagram")
+          .eq("status", "processing");
+
+        if (publicationError) {
+          console.error(
+            "Could not reschedule container status check:",
+            publicationError.message
+          );
+        }
+
+        claimedItem = null;
+
+        return NextResponse.json({
+          success: true,
+          contentId: item.id,
+          title: item.title,
+          published: false,
+          stillProcessing: true,
+          retrySafe: false,
+          message: "Instagram is still processing this Reel.",
+        });
+      }
+
+      // --------------------------------------------
+      // DEFINITE FAILURE
+      // --------------------------------------------
+      // Only the publisher may classify a failure as retry-safe.
+      // The route must not infer safety from the error message.
+      const retrySafe = result.retrySafe === true;
+
+      const { error: contentError } = await supabaseAdmin
+        .from("content")
+        .update({
+          status: "draft",
+          publishing_error: errorMessage,
+          publishing_started_at: null,
+        })
+        .eq("id", item.id)
+        .eq("user_id", item.user_id)
+        .eq("status", "scheduled");
+
+      if (contentError) {
+        console.error(
+          "Could not stop failed content from scheduling:",
+          contentError.message
+        );
+      }
+
+      const { error: publicationError } = await supabaseAdmin
+        .from("content_publications")
+        .update({
+          status: "failed",
+          error_message: errorMessage,
+          publishing_started_at: null,
+          retry_safe: retrySafe,
+          manual_review_required: !retrySafe,
+          updated_at: failedAt,
+        })
+        .eq("content_id", item.id)
+        .eq("user_id", item.user_id)
+        .eq("platform", "instagram")
+        .eq("status", "processing");
+
+      if (publicationError) {
+        console.error(
+          "Could not sync failed publication:",
+          publicationError.message
+        );
+      }
+
+      claimedItem = null;
+
       return NextResponse.json({
-        success: true,
-        skipped: true,
-        contentId: item.id,
-        message: "Another scheduler request may already be processing this Reel.",
-      });
-    }
-
-    const result = await publishScheduledReel(item);
-
-    if (result.success) {
-      return NextResponse.json({
-        success: true,
+        success: false,
         contentId: item.id,
         title: item.title,
-        published: true,
-        mediaId: result.mediaId,
-        permalink: result.permalink ?? null,
+        published: false,
+        retrySafe,
+        manualReviewRequired: !retrySafe,
+        error: errorMessage,
       });
-    }
-
-    const errorMessage = result.error ?? "Publishing failed.";
-
-    const { error: saveError } = await supabaseAdmin
-      .from("content")
-      .update({
-        publishing_error: errorMessage,
-        // Keep the claim fresh if the publish result is ambiguous.
-        // This delays a retry while the result is investigated.
-        publishing_started_at: result.ambiguous
-          ? new Date().toISOString()
-          : item.publishing_started_at,
-      })
-      .eq("id", item.id);
-
-    if (saveError) {
-      console.error("Could not save publishing error:", saveError.message);
     }
 
     return NextResponse.json({
-      success: false,
-      contentId: item.id,
-      title: item.title,
-      published: false,
-      ambiguous: result.ambiguous ?? false,
-      error: errorMessage,
+      success: true,
+      checkedAt: nowIso,
+      dueCount: dueItems.length,
+      skipped: true,
+      message:
+        "No candidate could be atomically claimed. No publication was attempted.",
     });
   } catch (error) {
     console.error("Scheduler route failed:", error);
 
+    // Fail closed if an unexpected exception happens after claiming.
+    if (claimedItem) {
+      const reviewAt = new Date().toISOString();
+
+      const reviewMessage =
+        "Unexpected scheduler error after claim. Verify Instagram before retrying.";
+
+      const { error: contentError } = await supabaseAdmin
+        .from("content")
+        .update({
+          publishing_error: reviewMessage,
+          publishing_started_at: reviewAt,
+        })
+        .eq("id", claimedItem.id)
+        .eq("user_id", claimedItem.user_id);
+
+      if (contentError) {
+        console.error(
+          "Could not preserve content safety claim:",
+          contentError.message
+        );
+      }
+
+      const { error: publicationError } = await supabaseAdmin
+        .from("content_publications")
+        .update({
+          status: "processing",
+          error_message: reviewMessage,
+          publishing_started_at: reviewAt,
+          retry_safe: false,
+          manual_review_required: true,
+          updated_at: reviewAt,
+        })
+        .eq("content_id", claimedItem.id)
+        .eq("user_id", claimedItem.user_id)
+        .eq("platform", "instagram");
+
+      if (publicationError) {
+        console.error(
+          "Could not flag publication for manual review:",
+          publicationError.message
+        );
+      }
+    }
+
     return NextResponse.json(
-      { success: false, error: "Unexpected scheduler error." },
+      {
+        success: false,
+        error: claimedItem
+          ? "Unexpected error. The publication is blocked pending manual review."
+          : "Unexpected scheduler error.",
+      },
       { status: 500 }
     );
   }

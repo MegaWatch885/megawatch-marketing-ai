@@ -32,6 +32,9 @@ export default function ContentDetailsPage({
   const [item, setItem] = useState<any>(null);
   const [analysis, setAnalysis] = useState<any>(null);
   const [scheduledDate, setScheduledDate] = useState("");
+  const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>([
+    "instagram",
+  ]);
 
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoLoading, setVideoLoading] = useState(false);
@@ -325,16 +328,44 @@ export default function ContentDetailsPage({
 
 
   async function handleSchedule() {
-    if (!item || !scheduledDate) return;
+    if (!item || !scheduledDate || selectedPlatforms.length === 0) {
+      setActionFeedback({
+        type: "error",
+        message: "Please select a date, time, and at least one platform.",
+      });
+      return;
+    }
 
-    const scheduledFor = new Date(scheduledDate).toISOString();
+    try {
+      setActionFeedback(null);
 
-    console.log("Selected Local:", scheduledDate);
-    console.log("UTC Saved:", scheduledFor);
+      const scheduledFor = new Date(scheduledDate).toISOString();
 
-    const updated = await scheduleContent(item.id, scheduledFor);
-    setItem(updated);
+      const updated = await scheduleContent(
+        item.id,
+        scheduledFor,
+        selectedPlatforms
+      );
+
+      setItem(updated);
+
+      setActionFeedback({
+        type: "success",
+        message: `Content scheduled for ${selectedPlatforms.join(", ")}.`,
+      });
+    } catch (error) {
+      console.error("Schedule error:", error);
+
+      setActionFeedback({
+        type: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Scheduling failed. Please try again.",
+      });
+    }
   }
+
 
 
   async function handlePublish() {
@@ -393,8 +424,6 @@ export default function ContentDetailsPage({
       setPublishLoading(false);
     }
   }
-
-
 
 
   async function handleGetInstagramPermalink() {
@@ -732,6 +761,50 @@ export default function ContentDetailsPage({
 
       <div className="border rounded-xl p-6 bg-white">
         <h2 className="font-semibold mb-4">Schedule Content</h2>
+
+        <p className="text-sm text-gray-500 mb-3">
+          Choose where you want to publish this content.
+        </p>
+
+        <div className="grid grid-cols-2 gap-3 mb-4">
+          {[
+            { id: "instagram", label: "Instagram", enabled: true },
+            { id: "facebook", label: "Facebook", enabled: false },
+            { id: "pinterest", label: "Pinterest", enabled: false },
+            { id: "snapchat", label: "Snapchat", enabled: false },
+          ].map((platform) => (
+            <label
+              key={platform.id}
+              className={`flex items-center gap-2 rounded-lg border p-3 ${platform.enabled
+                ? "cursor-pointer hover:bg-gray-50"
+                : "cursor-not-allowed bg-gray-50 opacity-60"
+                }`}
+            >
+              <input
+                type="checkbox"
+                checked={selectedPlatforms.includes(platform.id)}
+                disabled={!platform.enabled}
+                onChange={(e) => {
+                  setSelectedPlatforms((previous) =>
+                    e.target.checked
+                      ? [...previous, platform.id]
+                      : previous.filter((id) => id !== platform.id)
+                  );
+                }}
+              />
+
+              <span className="text-sm font-medium">
+                {platform.label}
+              </span>
+
+              {!platform.enabled && (
+                <span className="text-xs text-gray-400">
+                  Coming soon
+                </span>
+              )}
+            </label>
+          ))}
+        </div>
 
         <div className="space-y-3">
           <input

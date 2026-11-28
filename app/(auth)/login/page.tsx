@@ -46,17 +46,17 @@ export default function LoginPage() {
 
       const destination =
         next &&
+          next !== "/" &&
           next.startsWith("/") &&
           !next.startsWith("//") &&
           !next.startsWith("/login") &&
-          !next.startsWith("/api/instagram/callback")
+          !next.startsWith("/api/")
           ? next
           : "/dashboard";
 
       console.log("Login redirect destination:", destination);
 
-      window.location.assign(destination);
-
+      window.location.replace(destination);
 
 
     } catch {

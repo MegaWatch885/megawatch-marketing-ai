@@ -11,6 +11,11 @@ type ScheduledContent = {
   title: string;
   status: string;
   scheduled_for: string | null;
+  platforms: {
+    platform: string;
+    status: string;
+    scheduled_for: string;
+  }[];
 };
 
 function CalendarPageContent() {
@@ -327,6 +332,57 @@ function CalendarPageContent() {
                             })}
                           </div>
                         </button>
+
+
+                        <div className="flex flex-wrap gap-1 px-1">
+                          {(item.platforms || []).map((publication) => {
+                            const platformStyles: Record<string, string> = {
+                              instagram: "bg-pink-100 text-pink-700",
+                              facebook: "bg-blue-100 text-blue-700",
+                              pinterest: "bg-red-100 text-red-700",
+                              snapchat: "bg-yellow-100 text-yellow-800",
+                            };
+
+                            return (
+                              <span
+                                key={publication.platform}
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${platformStyles[publication.platform] ||
+                                  "bg-gray-100 text-gray-700"
+                                  }`}
+                              >
+                                {publication.platform.charAt(0).toUpperCase() +
+                                  publication.platform.slice(1)}
+                              </span>
+                            );
+                          })}
+                        </div>
+
+
+                        <div className="flex flex-wrap gap-1 px-1">
+                          {(item.platforms || []).map((publication) => {
+                            const statusStyles: Record<string, string> = {
+                              scheduled: "bg-blue-100 text-blue-700",
+                              processing: "bg-amber-100 text-amber-800",
+                              published: "bg-green-100 text-green-700",
+                              failed: "bg-red-100 text-red-700",
+                              cancelled: "bg-gray-100 text-gray-600",
+                            };
+
+                            return (
+                              <span
+                                key={`${publication.platform}-${publication.status}`}
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${statusStyles[publication.status] ||
+                                  "bg-gray-100 text-gray-700"
+                                  }`}
+                              >
+                                {publication.status.charAt(0).toUpperCase() +
+                                  publication.status.slice(1)}
+                              </span>
+                            );
+                          })}
+                        </div>
+
+
 
 
                         <Button

@@ -3,8 +3,12 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
 const GRAPH_VERSION = "v26.0";
 const PAGE_ID = "1347260108473147";
+const FACEBOOK_TIMEOUT_MS = 20_000;
 
 type FacebookStatusResponse = {
   id?: string;
@@ -20,9 +24,14 @@ type FacebookStatusResponse = {
   };
 };
 
+function normalizeStatus(value?: string) {
+  return (value ?? "unknown").trim().toLowerCase();
+}
+
 export async function POST(request: Request) {
   try {
     const supabase = await createClient();
+
     const {
       data: { user },
       error: authError,
@@ -54,7 +63,7 @@ export async function POST(request: Request) {
       await supabaseAdmin
         .from("platform_publications")
         .select(
-          "id, platform_video_id, status, platform_account_id"
+          "id, platform_video_id, platform_media_id, status, platform_account_id, published_at"
         )
         .eq("user_id", user.id)
         .eq("content_id", contentId)
@@ -62,6 +71,11 @@ export async function POST(request: Request) {
         .maybeSingle();
 
     if (publicationError) {
+      console.error(
+        "Facebook publication lookup failed:",
+        publicationError.message
+      );
+
       return NextResponse.json(
         { error: "Could not read publication history." },
         { status: 500 }
@@ -73,6 +87,18 @@ export async function POST(request: Request) {
         { error: "No Facebook video ID is saved for this content." },
         { status: 404 }
       );
+    }
+
+    // A confirmed published record must never be downgraded.
+    if (publication.status === "published") {
+      return NextResponse.json({
+        success: true,
+        status: "published",
+        videoId: publication.platform_video_id,
+        postId: publication.platform_media_id,
+        publishedAt: publication.published_at,
+        message: "This Facebook Reel is already marked as published.",
+      });
     }
 
     const { data: connection, error: connectionError } =
@@ -102,13 +128,26 @@ export async function POST(request: Request) {
 
     statusUrl.searchParams.set("fields", "status");
 
-    const facebookResponse = await fetch(statusUrl, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${connection.access_token}`,
-      },
-      cache: "no-store",
-    });
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(),
+      FACEBOOK_TIMEOUT_MS
+    );
+
+    let facebookResponse: Response;
+
+    try {
+      facebookResponse = await fetch(statusUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${connection.access_token}`,
+        },
+        cache: "no-store",
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
 
     const facebookData =
       (await facebookResponse.json().catch(() => ({}))) as FacebookStatusResponse;
@@ -128,27 +167,35 @@ export async function POST(request: Request) {
       );
     }
 
+    const videoStatus = normalizeStatus(
+      facebookData.status.video_status
+    );
 
-    const videoStatus = (
-      facebookData.status.video_status ?? "unknown"
-    ).toLowerCase();
+    const uploadingPhase = normalizeStatus(
+      facebookData.status.uploading_phase?.status
+    );
 
-    const processingPhase = (
-      facebookData.status.processing_phase?.status ?? "unknown"
-    ).toLowerCase();
+    const processingPhase = normalizeStatus(
+      facebookData.status.processing_phase?.status
+    );
 
-    const publishingPhase = (
-      facebookData.status.publishing_phase?.status ?? "unknown"
-    ).toLowerCase();
+    const publishingPhase = normalizeStatus(
+      facebookData.status.publishing_phase?.status
+    );
 
     let nextStatus: "processing" | "published" | "failed" =
       "processing";
 
-    if (
-      ["error", "failed"].includes(videoStatus) ||
-      ["error", "failed"].includes(processingPhase) ||
-      ["error", "failed"].includes(publishingPhase)
-    ) {
+    const failedPhases = [
+      videoStatus,
+      uploadingPhase,
+      processingPhase,
+      publishingPhase,
+    ];
+
+    if (failedPhases.some((status) =>
+      ["error", "failed"].includes(status)
+    )) {
       nextStatus = "failed";
     } else if (
       ["complete", "completed"].includes(publishingPhase)
@@ -156,26 +203,42 @@ export async function POST(request: Request) {
       nextStatus = "published";
     }
 
+    const failedPhase =
+      [
+        ["video", videoStatus],
+        ["upload", uploadingPhase],
+        ["processing", processingPhase],
+        ["publishing", publishingPhase],
+      ].find(([, status]) =>
+        ["error", "failed"].includes(status)
+      );
+
+    const now = new Date().toISOString();
 
     const updatePayload: Record<string, unknown> = {
       status: nextStatus,
       platform_video_id: publication.platform_video_id,
       error_message:
         nextStatus === "failed"
-          ? `Facebook video status: ${videoStatus}`
+          ? `Facebook ${failedPhase?.[0] ?? "video"} phase failed. Status: ${failedPhase?.[1] ?? "unknown"}.`
           : null,
-      updated_at: new Date().toISOString(),
+      updated_at: now,
     };
 
     if (nextStatus === "published") {
-      updatePayload.published_at = new Date().toISOString();
+      updatePayload.published_at = publication.published_at ?? now;
     }
 
-    const { error: updateError } = await supabaseAdmin
-      .from("platform_publications")
-      .update(updatePayload)
-      .eq("id", publication.id)
-      .eq("user_id", user.id);
+    // Only update records that are not already published.
+    const { data: updatedRows, error: updateError } =
+      await supabaseAdmin
+        .from("platform_publications")
+        .update(updatePayload)
+        .eq("id", publication.id)
+        .eq("user_id", user.id)
+        .eq("platform", "facebook")
+        .neq("status", "published")
+        .select("id, status, platform_media_id, published_at");
 
     if (updateError) {
       console.error(
@@ -184,30 +247,65 @@ export async function POST(request: Request) {
       );
 
       return NextResponse.json(
-        {
-          error: "Facebook status was fetched but could not be saved.",
-          facebookStatus: facebookData.status,
-        },
+        { error: "Facebook status was fetched but could not be saved." },
         { status: 500 }
+      );
+    }
+
+    // Another request may have marked it published while this
+    // Facebook status request was running.
+    const savedPublication = updatedRows?.[0];
+
+    if (!savedPublication) {
+      const { data: latestPublication } = await supabaseAdmin
+        .from("platform_publications")
+        .select("status, platform_media_id, published_at")
+        .eq("id", publication.id)
+        .eq("user_id", user.id)
+        .eq("platform", "facebook")
+        .maybeSingle();
+
+      if (latestPublication?.status === "published") {
+        return NextResponse.json({
+          success: true,
+          status: "published",
+          videoId: publication.platform_video_id,
+          postId: latestPublication.platform_media_id,
+          publishedAt: latestPublication.published_at,
+          facebookStatus: facebookData.status,
+        });
+      }
+
+      return NextResponse.json(
+        { error: "Publication status changed concurrently. Check again." },
+        { status: 409 }
       );
     }
 
     return NextResponse.json({
       success: true,
-      status: nextStatus,
+      status: savedPublication.status,
       pageName: connection.page_name,
       videoId: publication.platform_video_id,
+      postId: savedPublication.platform_media_id,
       facebookStatus: facebookData.status,
     });
   } catch (error) {
+    const isTimeout =
+      error instanceof Error && error.name === "AbortError";
+
     console.error(
       "Facebook status route error:",
       error instanceof Error ? error.message : "Unknown error"
     );
 
     return NextResponse.json(
-      { error: "Unexpected error while checking Facebook status." },
-      { status: 500 }
+      {
+        error: isTimeout
+          ? "Facebook status request timed out. The saved publication status was not changed."
+          : "Unexpected error while checking Facebook status.",
+      },
+      { status: isTimeout ? 504 : 500 }
     );
   }
 }
