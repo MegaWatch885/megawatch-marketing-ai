@@ -369,6 +369,70 @@ const categoryConfigs: Record<string, CategoryConfig> = {
   },
 };
 
+export interface CategoryRatingConfig {
+    type: string;
+    label: string;
+    description: string;
+    sourceType: "external" | "internal";
+}
+
+const categoryRatingConfigs: Record<string, CategoryRatingConfig> = {
+    movie_clips: {
+        type: "imdb",
+        label: "IMDb Rating",
+        description: "Verified IMDb rating",
+        sourceType: "external",
+    },
+    game_clips: {
+        type: "game",
+        label: "Game Rating",
+        description: "Rating from a reliable external source",
+        sourceType: "external",
+    },
+    entertainment: {
+        type: "content",
+        label: "Content Rating",
+        description: "Internal content evaluation",
+        sourceType: "internal",
+    },
+    marketing: {
+        type: "marketing_research",
+        label: "Marketing Research Rating",
+        description: "AI evaluation of marketing effectiveness",
+        sourceType: "internal",
+    },
+    products: {
+        type: "product_research",
+        label: "Product Research Rating",
+        description: "AI evaluation of product value and appeal",
+        sourceType: "internal",
+    },
+    education: {
+        type: "educational_value",
+        label: "Educational Value Rating",
+        description: "AI evaluation of educational usefulness",
+        sourceType: "internal",
+    },
+    discoveries: {
+        type: "discovery",
+        label: "Discovery Rating",
+        description: "AI evaluation of discovery interest and value",
+        sourceType: "internal",
+    },
+    other: {
+        type: "general",
+        label: "Content Rating",
+        description: "General content quality evaluation",
+        sourceType: "internal",
+    },
+};
+
+export function getCategoryRatingConfig(
+    category: string
+): CategoryRatingConfig | null {
+    return categoryRatingConfigs[category] ?? null;
+}
+
 export function getCategoryConfig(
   category: string
 ): CategoryConfig | null {

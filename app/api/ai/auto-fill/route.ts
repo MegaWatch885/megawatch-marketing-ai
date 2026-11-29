@@ -70,6 +70,38 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (
+      input.ratingValue !== undefined &&
+      input.ratingValue !== null &&
+      (
+        typeof input.ratingValue !== "number" ||
+        !Number.isFinite(input.ratingValue) ||
+        input.ratingValue < 0 ||
+        input.ratingValue > 10
+      )
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Rating must be a number between 0 and 10.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (
+      input.ratingSource !== undefined &&
+      typeof input.ratingSource !== "string"
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Invalid rating source.",
+        },
+        { status: 400 }
+      );
+    }
+
     const result = await generateContentAutoFill(input);
 
     return NextResponse.json({

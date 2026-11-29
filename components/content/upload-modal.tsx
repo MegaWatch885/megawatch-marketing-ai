@@ -2,7 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getCategoryConfig } from "@/lib/ai/category-fields";
+import { getCategoryConfig, getCategoryRatingConfig } from "@/lib/ai/category-fields";
 import Button from "@/components/ui/button";
 import {
   CreateContentPayload,
@@ -56,6 +56,8 @@ export default function UploadModal({
   const [caption, setCaption] = useState("");
   const [hashtags, setHashtags] = useState("");
   const [tags, setTags] = useState("");
+  const [ratingValue, setRatingValue] = useState("");
+  const [ratingSource, setRatingSource] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
   const [autoThumbnail, setAutoThumbnail] = useState<string | null>(null);
@@ -111,6 +113,7 @@ export default function UploadModal({
   if (!open) return null;
 
   const categoryConfig = getCategoryConfig(category);
+  const ratingConfig = getCategoryRatingConfig(category);
 
   const currentCategoryDetails = category
     ? categoryDetails[category] ?? {}
@@ -155,6 +158,10 @@ export default function UploadModal({
           caption,
           hashtags,
           tags, // Add this
+          ratingValue: ratingValue.trim()
+            ? Number(ratingValue)
+            : null,
+          ratingSource,
           language,
           hook,
           cta,
@@ -172,6 +179,14 @@ export default function UploadModal({
       }
 
       const generated = result.data;
+
+      console.log("AI Rating Debug:", {
+        category: requestedCategory,
+        ratingType: generated.ratingType,
+        ratingValue: generated.ratingValue,
+        ratingSource: generated.ratingSource,
+        fullResponse: generated,
+      });
 
       // Preserve manually entered title.
       if (typeof generated.title === "string") {
@@ -252,6 +267,23 @@ export default function UploadModal({
         );
       }
 
+      if (
+        typeof generated.ratingValue === "number" &&
+        Number.isFinite(generated.ratingValue) &&
+        generated.ratingValue >= 0 &&
+        generated.ratingValue <= 10
+      ) {
+        setRatingValue((current) =>
+          current.trim() ? current : String(generated.ratingValue)
+        );
+      }
+
+      if (typeof generated.ratingSource === "string") {
+        setRatingSource((current) =>
+          current.trim() ? current : generated.ratingSource
+        );
+      }
+
       setAutoFillMessage(
         "AI content generated. Review and edit the suggestions before saving."
       );
@@ -283,6 +315,8 @@ export default function UploadModal({
     setCaption("");
     setHashtags("");
     setTags("");
+    setRatingValue("");
+    setRatingSource("");
     setFile(null);
     setThumbnailFile(null);
     setSelectedPlatforms(["instagram"]);
@@ -490,6 +524,13 @@ export default function UploadModal({
         title: title.trim(),
         category,
         category_details: currentCategoryDetails,
+
+        rating_type: ratingConfig?.type ?? null,
+        rating_value: ratingValue.trim()
+          ? Number(ratingValue)
+          : null,
+        rating_source: ratingSource.trim(),
+
         caption: caption.trim(),
         hashtags: hashtags
           .split(/[,\n]/)
@@ -764,6 +805,7 @@ export default function UploadModal({
             )}
 
 
+
             <div className="md:col-span-2">
               <label htmlFor="thumbnail-file" className={labelClass}>
                 Custom Thumbnail
@@ -837,9 +879,21 @@ export default function UploadModal({
 
           {/* Caption and tags */}
           <section className="border-t border-slate-100 pt-6">
-            <h3 className="mb-3 text-sm font-bold text-slate-900">
-              02. Caption & Discovery
-            </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                02. Caption & Discovery
+              </h3>
+
+              <button
+                type="button"
+                onClick={handleAIAutoFill}
+                disabled={!category || autoFillLoading || loading}
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Sparkles size={14} className={autoFillLoading ? "animate-pulse" : ""} />
+                {autoFillLoading ? "Generating..." : "Generate with AI"}
+              </button>
+            </div>
 
             <div className="space-y-4">
               <div>
@@ -894,6 +948,63 @@ export default function UploadModal({
                   </p>
                 </div>
               </div>
+
+              {ratingConfig && (
+                <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50/40 p-4 sm:p-5">
+                  <div className="mb-4">
+                    <h4 className="text-sm font-bold text-slate-900">
+                      {ratingConfig.label}
+                    </h4>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {ratingConfig.description}
+                    </p>
+                    <p className="mt-1 text-xs text-amber-700">
+                      {ratingConfig.sourceType === "internal"
+                        ? "AI-generated internal assessment. Not a customer review score."
+                        : "Enter only a verified external rating and its source."}
+                    </p>
+                  </div>
+
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <div>
+                      <label htmlFor="content-rating" className={labelClass}>
+                        Rating (0–10)
+                      </label>
+                      <input
+                        id="content-rating"
+                        type="number"
+                        min="0"
+                        max="10"
+                        step="0.1"
+                        className={fieldClass}
+                        value={ratingValue}
+                        onChange={(e) => setRatingValue(e.target.value)}
+                        placeholder="e.g. 8.5"
+                        disabled={loading}
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="content-rating-source" className={labelClass}>
+                        Rating Source / Notes
+                      </label>
+                      <input
+                        id="content-rating-source"
+                        type="text"
+                        className={fieldClass}
+                        value={ratingSource}
+                        onChange={(e) => setRatingSource(e.target.value)}
+                        placeholder={
+                          ratingConfig.sourceType === "external"
+                            ? "e.g. IMDb"
+                            : "e.g. AI assessment (internal)"
+                        }
+                        disabled={loading}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
 
@@ -908,16 +1019,6 @@ export default function UploadModal({
                   Add context to guide future AI recommendations.
                 </p>
               </div>
-
-              <button
-                type="button"
-                onClick={handleAIAutoFill}
-                disabled={!category || autoFillLoading || loading}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Sparkles size={14} className={autoFillLoading ? "animate-pulse" : ""} />
-                {autoFillLoading ? "Generating..." : "Generate with AI"}
-              </button>
             </div>
 
             {autoFillMessage && (

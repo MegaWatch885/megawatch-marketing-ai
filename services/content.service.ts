@@ -38,6 +38,10 @@ export interface CreateContentPayload {
   content_tone?: string;
   hook?: string;
   cta?: string;
+  // Rating details
+  rating_type?: string | null;
+  rating_value?: number | null;
+  rating_source?: string;
   ai_instructions?: string;
 
   // Publishing
@@ -117,11 +121,11 @@ export async function createContent(
   if (authError || !user) {
     throw new Error("Please log in before uploading content.");
   }
-  
+
 
   // Required field validation
   const title = payload.title.trim();
-  
+
   const category = cleanText(payload.category);
   const caption = cleanText(payload.caption);
   const hashtags = cleanArray(payload.hashtags);
@@ -223,6 +227,17 @@ export async function createContent(
     content_tone: cleanText(payload.content_tone),
     hook: cleanText(payload.hook),
     cta: cleanText(payload.cta),
+
+    rating_type: cleanText(payload.rating_type),
+    rating_value:
+      typeof payload.rating_value === "number" &&
+        Number.isFinite(payload.rating_value) &&
+        payload.rating_value >= 0 &&
+        payload.rating_value <= 10
+        ? payload.rating_value
+        : null,
+    rating_source: cleanText(payload.rating_source),
+
     ai_instructions: cleanText(payload.ai_instructions),
 
     scheduled_for: scheduledFor,

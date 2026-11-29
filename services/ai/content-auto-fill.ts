@@ -1,6 +1,7 @@
 
 import {
     getCategoryConfig,
+    getCategoryRatingConfig,
     type CategoryField,
 } from "@/lib/ai/category-fields";
 
@@ -22,6 +23,8 @@ export interface ContentAutoFillInput {
     title?: string;
     categoryDetails?: Record<string, string>;
     caption?: string;
+    ratingValue?: number | null;
+    ratingSource?: string;
     hashtags?: string;
     tags?: string;
     language?: string;
@@ -37,6 +40,9 @@ export interface ContentAutoFillResult {
     title: string;
     categoryDetails: Record<string, string>;
     caption: string;
+    ratingType: string;
+    ratingValue: number | null;
+    ratingSource: string
     hashtags: string;
     tags: string;
     hook: string;
@@ -158,7 +164,7 @@ async function generateWithOpenRouter(
                         },
                     ],
                     temperature: 0.2,
-                    max_tokens: 4096,
+                    max_tokens: 8192,
                     reasoning: {
                         effort: "low",
                     },
@@ -282,6 +288,111 @@ async function generateWithOllama(
 }
 
 
+async function fetchVerifiedImdbRating(
+    contentTitle: string
+): Promise<{ value: number; source: string } | null> {
+    const apiKey = process.env.OMDB_API_KEY;
+
+    console.log("OMDb Config Check:", {
+        apiKeyPresent: Boolean(apiKey),
+        titlePresent: Boolean(contentTitle.trim()),
+    });
+
+    if (!apiKey || !contentTitle.trim()) {
+        return null;
+    }
+
+    // Extract a year from titles like "Spider-Man: Brand New Day - 2026".
+    const yearMatch = contentTitle.match(/\s*[-–(]\s*((?:19|20)\d{2})\)?\s*$/);
+    const year = yearMatch?.[1];
+    const searchTitle = contentTitle
+        .replace(/\s*[-–(]\s*((?:19|20)\d{2})\)?\s*$/, "")
+        .trim();
+
+    if (!searchTitle) return null;
+
+    try {
+        const params = new URLSearchParams({
+            apikey: apiKey,
+            t: searchTitle,
+            type: "movie",
+        });
+
+        if (year) params.set("y", year);
+
+        console.log("OMDb Request:", {
+            title: searchTitle,
+            year,
+        });
+
+        const response = await fetch(
+            `https://www.omdbapi.com/?${params.toString()}`,
+            { cache: "no-store" }
+        );
+
+        console.log("OMDb HTTP Response:", {
+            status: response.status,
+            statusText: response.statusText,
+        });
+
+        if (!response.ok) {
+            console.error("OMDb HTTP Error:", response.status);
+            return null;
+        }
+
+        const data = await response.json();
+
+        console.log("OMDb Debug:", {
+            httpStatus: response.status,
+            response: data.Response,
+            error: data.Error,
+            title: data.Title,
+            year: data.Year,
+            imdbRating: data.imdbRating,
+            imdbID: data.imdbID,
+        });
+
+        if (
+            data.Response !== "True" ||
+            !data.Title ||
+            !data.imdbID ||
+            !data.imdbRating ||
+            data.imdbRating === "N/A"
+        ) {
+            return null;
+        }
+
+        const normalize = (value: string) =>
+            value.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+        if (normalize(data.Title) !== normalize(searchTitle)) {
+            return null;
+        }
+
+        if (year && !String(data.Year).startsWith(year)) {
+            return null;
+        }
+
+        const value = Number(data.imdbRating);
+
+        if (!Number.isFinite(value) || value < 0 || value > 10) {
+            return null;
+        }
+
+        return {
+            value,
+            source: `IMDb: https://www.imdb.com/title/${data.imdbID}/`,
+        };
+    } catch (error) {
+        console.error(
+            "OMDb fetch failed:",
+            error instanceof Error ? error.message : "Unknown error"
+        );
+        return null;
+    }
+
+}
+
 export async function generateContentAutoFill(
     input: ContentAutoFillInput
 ): Promise<ContentAutoFillResult> {
@@ -291,6 +402,7 @@ export async function generateContentAutoFill(
         throw new Error("Invalid content category.");
     }
 
+
     const fields = config.fields;
 
     const existingDetails = Object.fromEntries(
@@ -299,6 +411,12 @@ export async function generateContentAutoFill(
             cleanString(input.categoryDetails?.[field.key], 1500),
         ])
     );
+
+    const ratingConfig = getCategoryRatingConfig(input.category);
+
+    if (!ratingConfig) {
+        throw new Error("Invalid content rating configuration.");
+    }
 
     const fieldInstructions = fields.map((field) => ({
         key: field.key,
@@ -325,6 +443,12 @@ export async function generateContentAutoFill(
         objective: cleanString(input.objective, 100),
         tone: cleanString(input.tone, 100),
         instructions: cleanString(input.aiInstructions, 1000),
+
+        // Existing rating context
+        existingRating: {
+            value: input.ratingValue ?? null,
+            source: cleanString(input.ratingSource, 500),
+        },
     };
 
     const prompt = `
@@ -345,6 +469,13 @@ IMPORTANT RULES:
 10. Required fields must not be fabricated when their information is missing.
 11. Hashtags should be relevant and use # prefixes.
 12. Keep captions suitable for short-form social media content.
+13. Rating must be between 0 and 10.
+14. For internal ratings, provide an AI assessment based only on supplied content.
+15. Internal ratings are editorial assessments, NOT customer reviews or public ratings.
+16. Never invent IMDb ratings, game ratings, review scores, or external sources.
+17. For external ratings, return a value only when the verified rating and its source are explicitly present in the supplied user content.
+18. If an external rating cannot be verified from supplied information, return null for rating_value and an empty rating_source.
+19. Never overwrite an existing user-provided rating.
 
 CATEGORY FIELD DEFINITIONS:
 ${JSON.stringify(fieldInstructions)}
@@ -358,6 +489,8 @@ Return ONLY this JSON structure:
   "title": "",
   "categoryDetails": {},
   "caption": "",
+  "rating_value": null,
+  "rating_source": "",
   "hashtags": "",
   "tags": "",
   "hook": "",
@@ -373,6 +506,15 @@ For categoryDetails:
 - Omit unknown fields instead of generating empty strings.
 - Never guess missing facts.
 
+RATING:
+- Rating type: ${ratingConfig.type}
+- Rating label: ${ratingConfig.label}
+- Source type: ${ratingConfig.sourceType}
+- Return rating_value as a number from 0 to 10, or null.
+- For internal ratings, generate a reasonable assessment from the supplied information.
+- For external ratings, do not generate a score unless verified rating information and its source are supplied.
+- Existing rating: ${JSON.stringify(context.existingRating)}.
+
 
 For tags:
 - Generate 5-8 relevant internal content tags.
@@ -381,10 +523,9 @@ For tags:
 - Do not repeat hashtags.
 - Preserve existing user-provided tags.
 - Do not invent factual names or details.
+
+
 `;
-
-
-
 
 
     let parsed: unknown;
@@ -450,6 +591,63 @@ For tags:
     const generatedObjective = cleanString(parsed.objective, 100);
     const generatedTone = cleanString(parsed.tone, 100);
 
+    const existingRatingValue =
+        typeof input.ratingValue === "number" &&
+            Number.isFinite(input.ratingValue) &&
+            input.ratingValue >= 0 &&
+            input.ratingValue <= 10
+            ? input.ratingValue
+            : null;
+
+
+    const externalImdbRating =
+        ratingConfig.sourceType === "external" &&
+            ratingConfig.type === "imdb" &&
+            existingRatingValue === null
+            ? await fetchVerifiedImdbRating(
+                typeof parsed.title === "string" && parsed.title.trim()
+                    ? parsed.title
+                    : input.title || ""
+            )
+            : null;
+
+
+    console.log("IMDb Lookup Check:", {
+        category: input.category,
+        ratingSourceType: ratingConfig.sourceType,
+        ratingType: ratingConfig.type,
+        existingRatingValue,
+        lookupEligible:
+            ratingConfig.sourceType === "external" &&
+            ratingConfig.type === "imdb" &&
+            existingRatingValue === null,
+        title: input.title,
+    });
+
+    const aiRatingValue =
+        typeof parsed.rating_value === "number" &&
+            Number.isFinite(parsed.rating_value) &&
+            parsed.rating_value >= 0 &&
+            parsed.rating_value <= 10
+            ? parsed.rating_value
+            : null;
+
+    // Preserve an existing manual rating.
+    // AI may generate a score only for internal rating categories.
+    const ratingValue =
+        existingRatingValue ??
+        externalImdbRating?.value ??
+        (ratingConfig.sourceType === "internal" ? aiRatingValue : null);
+
+    const ratingSource =
+        existingRatingValue !== null
+            ? cleanString(input.ratingSource, 500)
+            : externalImdbRating
+                ? externalImdbRating.source
+                : ratingValue !== null && ratingConfig.sourceType === "internal"
+                    ? "AI assessment (internal)"
+                    : "";
+
     return {
         title: cleanString(parsed.title, 250),
         categoryDetails: validateCategoryDetails(
@@ -457,6 +655,10 @@ For tags:
             fields
         ),
         caption: cleanString(parsed.caption, 3000),
+
+        ratingType: ratingConfig.type,
+        ratingValue,
+        ratingSource,
         hashtags: cleanString(parsed.hashtags, 1000),
         tags: cleanString(parsed.tags, 1000),
         hook: cleanString(parsed.hook, 300),
