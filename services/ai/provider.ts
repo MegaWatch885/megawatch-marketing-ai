@@ -13,13 +13,15 @@ export type AIAnalysisResult = {
   confidence: number;
 };
 
-export interface AIProvider extends ReelIdeaProvider {
+export interface AIProvider
+  extends ReelIdeaProvider, FacebookPostIdeaProvider {
   analyzeContent(input: {
     title: string;
     description?: string | null;
     manualText?: string;
   }): Promise<AIAnalysisResult>;
 }
+
 
 export type ReelIdea = {
   sourceTitle: string;
@@ -38,6 +40,25 @@ export interface ReelIdeaProvider {
     topPerformingTitles: string[];
   }): Promise<ReelIdea[]>;
 }
+
+
+export type FacebookPostIdeaInput = {
+  topPerformingPosts: Array<{
+    title: string;
+    message: string;
+    likes: number;
+    comments: number;
+    shares: number;
+    totalEngagement: number;
+  }>;
+};
+
+export interface FacebookPostIdeaProvider {
+  generateFacebookPostIdeas(
+    input: FacebookPostIdeaInput
+  ): Promise<ReelIdea[]>;
+}
+
 
 export type RepurposePlatform =
   | "instagram_reels"

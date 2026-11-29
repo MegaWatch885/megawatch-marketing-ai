@@ -3,6 +3,7 @@ import {
   AIProvider,
   ReelIdea,
   ReelIdeaProvider,
+  FacebookPostIdeaInput,
 } from "./provider";
 
 import type {
@@ -323,7 +324,7 @@ export class OllamaAIProvider
 
 
   // ====================================================
-  // REEL ideas
+  // Facbook and Instagram REEL ideas
   // ====================================================
 
 
@@ -656,6 +657,208 @@ export class OllamaAIProvider
     return validIdeas;
 
 
+  }
+
+  async generateFacebookPostIdeas(
+    input: FacebookPostIdeaInput
+  ): Promise<ReelIdea[]> {
+    const posts = input.topPerformingPosts.slice(0, 3);
+
+    if (posts.length === 0) {
+      return [];
+    }
+
+    const prompt = `
+You are a professional Facebook content strategist.
+
+Use ONLY the Facebook post information supplied below.
+
+SOURCE FACEBOOK POSTS:
+${JSON.stringify(posts, null, 2)}
+
+Generate exactly ${posts.length} distinct Facebook post ideas.
+
+RULES:
+1. Each idea must use exactly one supplied source post.
+2. sourceTitle must match the original post title exactly.
+3. Use the supplied message as context when available.
+4. Never invent facts, movie plots, people, events or quotes.
+5. Do not claim that audiences said or did anything beyond the supplied metrics.
+6. Use engagement metrics only as historical context.
+7. Do not promise viral reach or guaranteed performance.
+8. Create natural Facebook-friendly hooks and captions.
+9. Use relevant, concise hashtags.
+10. Give each idea a practical reason for testing.
+11. Do not create Reel-specific instructions or assume video content.
+12. Return valid JSON only.
+
+OUTPUT:
+{
+  "ideas": [
+    {
+      "sourceTitle": "Exact source post title",
+      "title": "Facebook post idea title",
+      "hook": "Opening hook",
+      "caption": "Facebook-ready caption",
+      "hashtags": "#tag1 #tag2",
+      "cta": "Call to action",
+      "reason": "Why this idea is worth testing"
+    }
+  ]
+}
+`;
+
+    const baseUrl = (
+      process.env.OLLAMA_BASE_URL ||
+      "http://127.0.0.1:11434"
+    ).replace(/\/+$/, "");
+
+    const response = await fetch(
+      `${baseUrl}/api/generate`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "llama3.2:1b",
+          format: "json",
+          stream: false,
+          prompt,
+          options: {
+            temperature: 0.3,
+          },
+        }),
+        signal: AbortSignal.timeout(120000),
+      }
+    );
+
+    if (!response.ok) {
+      const errorText = await response.text();
+
+      throw new Error(
+        `Ollama Facebook ideas failed (${response.status}): ${errorText}`
+      );
+    }
+
+    const data: {
+      response?: string;
+    } = await response.json();
+
+    if (
+      typeof data.response !== "string" ||
+      !data.response.trim()
+    ) {
+      throw new Error(
+        "Ollama returned an empty Facebook ideas response."
+      );
+    }
+
+    let parsed: {
+      ideas?: unknown;
+    };
+
+    try {
+      parsed = JSON.parse(data.response);
+    } catch {
+      throw new Error(
+        "Ollama returned invalid JSON for Facebook ideas."
+      );
+    }
+
+    if (!Array.isArray(parsed.ideas)) {
+      throw new Error(
+        "Invalid Facebook ideas response."
+      );
+    }
+
+    const normalize = (value: string) =>
+      value.trim().toLowerCase();
+
+    const validIdeas: ReelIdea[] = [];
+    const usedSources = new Set<string>();
+
+    for (const rawIdea of parsed.ideas) {
+      if (
+        !rawIdea ||
+        typeof rawIdea !== "object"
+      ) {
+        continue;
+      }
+
+      const idea = rawIdea as Partial<ReelIdea>;
+
+      if (
+        typeof idea.sourceTitle !== "string" ||
+        typeof idea.title !== "string" ||
+        typeof idea.hook !== "string" ||
+        typeof idea.caption !== "string" ||
+        typeof idea.hashtags !== "string" ||
+        typeof idea.cta !== "string" ||
+        typeof idea.reason !== "string"
+      ) {
+        continue;
+      }
+
+      const source = posts.find(
+        (post) =>
+          normalize(post.title) ===
+          normalize(idea.sourceTitle!)
+      );
+
+      if (!source) continue;
+
+      const sourceKey = normalize(source.title);
+
+      if (usedSources.has(sourceKey)) continue;
+
+      const fields = [
+        idea.title,
+        idea.hook,
+        idea.caption,
+        idea.hashtags,
+        idea.cta,
+        idea.reason,
+      ];
+
+      if (
+        fields.some(
+          (field) =>
+            !field?.trim() ||
+            field.length > 2000
+        )
+      ) {
+        continue;
+      }
+
+      const combinedText = fields.join(" ");
+
+      if (
+        /\[(?:link|url|website)\]|example\.com/i.test(
+          combinedText
+        )
+      ) {
+        continue;
+      }
+
+      validIdeas.push({
+        sourceTitle: source.title,
+        title: idea.title.trim(),
+        hook: idea.hook.trim(),
+        caption: idea.caption.trim(),
+        hashtags: idea.hashtags.trim(),
+        cta: idea.cta.trim(),
+        reason: idea.reason.trim(),
+      });
+
+      usedSources.add(sourceKey);
+
+      if (validIdeas.length === posts.length) {
+        break;
+      }
+    }
+
+    return validIdeas;
   }
 
 

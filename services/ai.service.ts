@@ -2,6 +2,14 @@ import { supabase } from "@/lib/supabase/client";
 import { getAIProvider } from "./ai";
 import type { ReelIdea } from "./ai/provider";
 
+import {
+  getTopFacebookPosts,
+  type FacebookPost,
+} from "./facebook-performance.service";
+
+
+// --------------------- For Instagram Content Recommendation ------------------------------------ //
+
 export async function generateAI(
   contentId: string,
   title: string
@@ -167,3 +175,87 @@ export async function generateSuggestedReels() {
 
 }
 
+
+// --------------------- For Facebook Content Recommendation ------------------------------------ //
+
+export async function generateFacebookContentRecommendations(
+  posts: FacebookPost[]
+) {
+  const { topByEngagement } = getTopFacebookPosts(posts);
+
+  if (topByEngagement.length === 0) {
+    return [
+      {
+        title: "Collect more Facebook performance data",
+        reason:
+          "Publish and sync Facebook posts to generate performance-based recommendations.",
+        type: "caution" as const,
+      },
+    ];
+  }
+
+  const recommendations: {
+    title: string;
+    reason: string;
+    type: "success" | "suggestion" | "caution";
+  }[] = [];
+
+  const bestPost = topByEngagement[0];
+
+  recommendations.push({
+    title: "Repeat successful Facebook content patterns",
+    reason: `Your post "${bestPost.title}" generated ${bestPost.totalEngagement.toLocaleString()} total interactions (${bestPost.likes} reactions, ${bestPost.comments} comments and ${bestPost.shares} shares). Consider testing a similar content format.`,
+    type: "success",
+  });
+
+  const mostSharedPost = [...topByEngagement].sort(
+    (a, b) => b.shares - a.shares
+  )[0];
+
+  if (mostSharedPost.shares > 0) {
+    recommendations.push({
+      title: "Create more shareable content",
+      reason: `"${mostSharedPost.title}" received ${mostSharedPost.shares} shares. Review its topic and format when planning future Facebook posts.`,
+      type: "suggestion",
+    });
+  }
+
+  const mostCommentedPost = [...topByEngagement].sort(
+    (a, b) => b.comments - a.comments
+  )[0];
+
+  if (mostCommentedPost.comments > 0) {
+    recommendations.push({
+      title: "Encourage meaningful conversations",
+      reason: `"${mostCommentedPost.title}" received ${mostCommentedPost.comments} comments. Test similar discussion-oriented content.`,
+      type: "suggestion",
+    });
+  }
+
+  return recommendations;
+}
+
+export async function generateSuggestedFacebookPosts(
+  posts: FacebookPost[]
+) {
+  const { topByEngagement } = getTopFacebookPosts(posts);
+
+  if (topByEngagement.length === 0) {
+    return [];
+  }
+
+  const provider = getAIProvider();
+
+  return provider.generateFacebookPostIdeas({
+    topPerformingPosts: topByEngagement
+      .slice(0, 3)
+      .map((post) => ({
+        title: post.title,
+        message: post.message,
+        likes: post.likes,
+        comments: post.comments,
+        shares: post.shares,
+        totalEngagement: post.totalEngagement,
+      })),
+  });
+}

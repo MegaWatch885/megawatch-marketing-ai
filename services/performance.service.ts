@@ -128,7 +128,11 @@ export async function getInstagramPerformanceHistory(
 
 
 
-export async function getTopPerformingReels() {
+export type PerformancePlatform = "Instagram" | "Facebook";
+
+export async function getTopPerformingReels(
+  platform: PerformancePlatform = "Instagram"
+) {
   const { data, error } = await supabase
     .from("content_performance")
     .select(`
@@ -143,15 +147,18 @@ export async function getTopPerformingReels() {
       engagement_rate,
       recorded_at
     `)
-    .eq("platform", "Instagram")
+    .eq("platform", platform)
     .order("recorded_at", { ascending: false });
 
   if (error) {
-    console.error("Top Reels performance query error:", error);
+    console.error(
+      `${platform} performance query error:`,
+      error
+    );
     throw error;
   }
 
-  // Keep only the latest snapshot for each Reel.
+  // Keep only the latest snapshot for each content item.
   const latestByContent = new Map<
     string,
     (typeof data)[number]
@@ -166,7 +173,6 @@ export async function getTopPerformingReels() {
   const latestRows = Array.from(latestByContent.values());
   const contentIds = latestRows.map((row) => row.content_id);
 
-  // Fetch Reel titles separately.
   const { data: contentRows, error: contentError } =
     contentIds.length > 0
       ? await supabase
@@ -176,17 +182,23 @@ export async function getTopPerformingReels() {
       : { data: [], error: null };
 
   if (contentError) {
-    console.error("Top Reels content query error:", contentError);
+    console.error(
+      `${platform} content lookup error:`,
+      contentError
+    );
     throw contentError;
   }
 
   const titleById = new Map(
-    (contentRows ?? []).map((item) => [item.id, item.title])
+    (contentRows ?? []).map((item) => [
+      item.id,
+      item.title,
+    ])
   );
 
-  const reels = latestRows.map((row) => ({
+  const performanceItems = latestRows.map((row) => ({
     content_id: row.content_id,
-    title: titleById.get(row.content_id) ?? "Untitled Reel",
+    title: titleById.get(row.content_id) ?? "Untitled Content",
     views: Number(row.views ?? 0),
     reach: Number(row.reach ?? 0),
     likes: Number(row.likes ?? 0),
@@ -196,17 +208,19 @@ export async function getTopPerformingReels() {
     engagement_rate: Number(row.engagement_rate ?? 0),
   }));
 
-    return {
-      topByViews: [...reels]
-        .sort((a, b) => b.views - a.views)
-        .slice(0, 5),
+  return {
+    topByViews: [...performanceItems]
+      .sort((a, b) => b.views - a.views)
+      .slice(0, 5),
 
-      topByEngagement: [...reels]
-        .sort((a, b) => b.engagement_rate - a.engagement_rate)
-        .slice(0, 5),
-    };
+    topByEngagement: [...performanceItems]
+      .sort(
+        (a, b) =>
+          b.engagement_rate - a.engagement_rate
+      )
+      .slice(0, 5),
+  };
 }
-
 
 
 export async function getContentRecommendations() {
@@ -285,19 +299,16 @@ export async function getContentRecommendations() {
   if (bestViewsAnalysis?.topic || bestViewsAnalysis?.category) {
     recommendations.push({
       title: "Build on your analyzed content themes",
-      reason: `Your top-viewed Reel is associated with ${
-        bestViewsAnalysis.topic
+      reason: `Your top-viewed Reel is associated with ${bestViewsAnalysis.topic
           ? `the topic "${bestViewsAnalysis.topic}"`
           : `the category "${bestViewsAnalysis.category}"`
-      }${
-        bestViewsAnalysis.category
+        }${bestViewsAnalysis.category
           ? ` (${bestViewsAnalysis.category})`
           : ""
-      }${
-        bestViewsAnalysis.tone
+        }${bestViewsAnalysis.tone
           ? ` and a ${bestViewsAnalysis.tone.toLowerCase()} tone`
           : ""
-      }. Test another Reel using a related theme and compare its results.`,
+        }. Test another Reel using a related theme and compare its results.`,
       type: "suggestion",
     });
   }

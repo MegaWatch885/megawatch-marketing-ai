@@ -2,14 +2,31 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-
 import { getInstagramPerformanceHistory, getTopPerformingReels, getContentRecommendations, } from "@/services/performance.service";
-import { generateSuggestedReels } from "@/services/ai.service";
+import { generateSuggestedReels, generateSuggestedFacebookPosts, generateFacebookContentRecommendations, } from "@/services/ai.service";
+import type { ReelIdea } from "@/services/ai/provider";
+import { getTopFacebookPosts } from "@/services/facebook-performance.service";
+import { Eye, Users, Activity, Clapperboard, TrendingUp, Heart, MessageCircle, Send, Bookmark, Camera, Download, RefreshCw } from "lucide-react";
+import type { ReactNode } from "react";
+import {
+  type CreateContentPayload,
+} from "@/services/content.service";
 
 import UploadModal from "@/components/content/upload-modal";
 import Button from "@/components/ui/button";
-import InstagramPerformanceChart from "@/components/dashboard/instagram-performance-chart";
-import FacebookInsightsCharts from "@/components/dashboard/facebook-insights-charts";
+import PlatformPerformanceChart from "@/components/dashboard/platform-performance-chart";
+import PlatformTabs from "@/components/dashboard/shared/platform-tabs";
+import PerformanceRangeTabs from "@/components/dashboard/shared/performance-range-tabs";
+import DashboardHeader from "@/components/dashboard/shared/dashboard-header";
+import StatCard from "@/components/dashboard/shared/stat-card";
+import IntegrationCard from "@/components/dashboard/shared/integration-card";
+import SuggestedIdeas from "@/components/dashboard/shared/suggested-ideas";
+import ContentRecommendations from "@/components/dashboard/shared/content-recommendations";
+import TopPerformingContent from "@/components/dashboard/shared/top-performing-content";
+import PerformanceComparison from "@/components/dashboard/shared/performance-comparison";
+import DashboardOverview from "@/components/dashboard/shared/dashboard-overview";
+
+
 
 
 import {
@@ -162,6 +179,10 @@ export default function DashboardPage() {
     7 | 30 | "all"
   >(7);
 
+  const [facebookRange, setFacebookRange] = useState<
+    7 | 30 | "all"
+  >(7);
+
   const [retryingContentId, setRetryingContentId] =
     useState<string | null>(null);
 
@@ -195,6 +216,41 @@ export default function DashboardPage() {
     topByViews: [],
     topByEngagement: [],
   });
+
+
+  const [facebookConnected, setFacebookConnected] = useState(false);
+  const [facebookPageName, setFacebookPageName] = useState("");
+  const [facebookStatusLoading, setFacebookStatusLoading] = useState(false);
+  const [facebookStatusMessage, setFacebookStatusMessage] = useState("");
+
+  const [syncingFacebook, setSyncingFacebook] = useState(false);
+  const [facebookInsights, setFacebookInsights] = useState<any>(null);
+  const [facebookSyncMessage, setFacebookSyncMessage] = useState("");
+  const [importingFacebook, setImportingFacebook] = useState(false);
+  const [facebookImportMessage, setFacebookImportMessage] = useState("");
+
+
+  const [facebookRecommendations, setFacebookRecommendations] =
+    useState<
+      Awaited<
+        ReturnType<typeof generateFacebookContentRecommendations>
+      >
+    >([]);
+
+  const [suggestedFacebookPosts, setSuggestedFacebookPosts] =
+    useState<ReelIdea[]>([]);
+
+  const [isGeneratingFacebookIdeas, setIsGeneratingFacebookIdeas] =
+    useState(false);
+
+  const facebookPostPerformance = getTopFacebookPosts(
+    facebookInsights?.recentPosts ?? []
+  );
+
+  const [facebookIdeasError, setFacebookIdeasError] =
+    useState("");
+
+
 
   const handleInstagramSync = async () => {
     setSyncingInstagram(true);
@@ -305,7 +361,6 @@ export default function DashboardPage() {
   };
 
 
-
   const handleInstagramImport = async () => {
     if (importingInstagram) return;
 
@@ -345,18 +400,6 @@ export default function DashboardPage() {
   // FACEBOOK INTEGRATION & METRICS SYNC AND IMPORT
   // --------------------------------
 
-  const [facebookConnected, setFacebookConnected] = useState(false);
-  const [facebookPageName, setFacebookPageName] = useState("");
-  const [facebookStatusLoading, setFacebookStatusLoading] = useState(false);
-  const [facebookStatusMessage, setFacebookStatusMessage] = useState("");
-
-  const [syncingFacebook, setSyncingFacebook] = useState(false);
-  const [facebookInsights, setFacebookInsights] = useState<any>(null);
-  const [facebookSyncMessage, setFacebookSyncMessage] = useState("");
-
-  const [facebookRange, setFacebookRange] = useState<7 | 30>(7);
-
-
 
   const checkFacebookConnection = async () => {
     setFacebookStatusLoading(true);
@@ -391,15 +434,58 @@ export default function DashboardPage() {
   };
 
 
+  const handleFacebookImport = async () => {
+    if (importingFacebook) return;
+
+    setImportingFacebook(true);
+    setFacebookImportMessage("");
+
+    try {
+      const response = await fetch("/api/facebook/import", {
+        method: "POST",
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Facebook posts import nahi ho sake."
+        );
+      }
+
+      setFacebookImportMessage(
+        `Import complete: ${result.importedCount ?? 0} new posts, ${result.alreadyImportedCount ?? 0
+        } already imported.`
+      );
+
+      // Refresh dashboard data after importing posts.
+      await loadDashboard(false);
+    } catch (error) {
+      setFacebookImportMessage(
+        error instanceof Error
+          ? error.message
+          : "Facebook import failed."
+      );
+    } finally {
+      setImportingFacebook(false);
+    }
+  };
+
+
   const handleFacebookSync = async (forceRefresh = true) => {
     setSyncingFacebook(true);
     setFacebookSyncMessage("");
+
+    const rangeParam =
+      facebookRange === "all"
+        ? "all=true"
+        : `days=${facebookRange}`;
 
     try {
       const refreshParam = forceRefresh ? "&refresh=1" : "";
 
       const response = await fetch(
-        `/api/facebook/insights?days=${facebookRange}${refreshParam}`,
+        `/api/facebook/insights?${rangeParam}${refreshParam}`,
         {
           method: "GET",
           cache: "no-store",
@@ -419,14 +505,15 @@ export default function DashboardPage() {
 
       setFacebookInsights(result);
 
-
       if (!forceRefresh && result.cached) {
-        setFacebookSyncMessage("Showing saved data. Updating in background...");
+        setFacebookSyncMessage(
+          "Showing saved data. Updating in background..."
+        );
 
         void (async () => {
           try {
             const refreshResponse = await fetch(
-              `/api/facebook/insights?days=${facebookRange}&refresh=1`,
+              `/api/facebook/insights?${rangeParam}&refresh=1`,
               {
                 method: "GET",
                 cache: "no-store",
@@ -437,6 +524,7 @@ export default function DashboardPage() {
 
             if (refreshResponse.ok && freshResult.success) {
               setFacebookInsights(freshResult);
+
               setFacebookSyncMessage(
                 `Facebook Insights updated. Last synced: ${freshResult.syncedAt
                   ? new Date(freshResult.syncedAt).toLocaleString()
@@ -449,7 +537,11 @@ export default function DashboardPage() {
               );
             }
           } catch (error) {
-            console.error("Facebook background refresh failed:", error);
+            console.error(
+              "Facebook background refresh failed:",
+              error
+            );
+
             setFacebookSyncMessage(
               "Showing saved data. Background refresh failed; try refreshing manually."
             );
@@ -459,17 +551,18 @@ export default function DashboardPage() {
         return;
       }
 
-
       setFacebookSyncMessage(
         result.cached
           ? `Showing saved Facebook Insights. Last synced: ${result.syncedAt
             ? new Date(result.syncedAt).toLocaleString()
             : "previously"
           }`
-          : result.message || "Facebook Insights synced successfully."
+          : result.message ||
+          "Facebook Insights synced successfully."
       );
     } catch (error) {
       console.error("Facebook sync failed:", error);
+
       setFacebookSyncMessage(
         "Could not connect to Facebook Insights. Please try again."
       );
@@ -477,8 +570,6 @@ export default function DashboardPage() {
       setSyncingFacebook(false);
     }
   };
-
-
 
 
   const getFacebookDailyData = (metric: string) => {
@@ -516,32 +607,27 @@ export default function DashboardPage() {
   };
 
 
-
-
   // --------------------------------
   // UPLOAD
   // --------------------------------
 
+
   async function handleUpload(
-    title: string,
-    file: File
+    payload: CreateContentPayload,
+    file: File,
+    thumbnailFile?: File
   ) {
     try {
-      const uploadResult =
-        await uploadVideo(file);
+      const uploadResult = await uploadVideo(file);
 
       await createContent({
-        title,
+        ...payload,
         storage_key: uploadResult.path,
       });
 
       await loadDashboard(false);
     } catch (error) {
-      console.error(
-        "Dashboard upload error:",
-        error
-      );
-
+      console.error("Dashboard upload error:", error);
       throw error;
     }
   }
@@ -603,7 +689,7 @@ export default function DashboardPage() {
   }
 
   // --------------------------------
-  // Generate ideas
+  // Function For Facbook & Instagram Generate ideas
   // --------------------------------
 
   async function handleGenerateIdeas() {
@@ -625,11 +711,50 @@ export default function DashboardPage() {
     }
   }
 
+  async function handleGenerateFacebookIdeas() {
+    setIsGeneratingFacebookIdeas(true);
+    setFacebookIdeasError("");
+
+    try {
+      const posts = facebookInsights?.recentPosts ?? [];
+
+      if (posts.length === 0) {
+        setSuggestedFacebookPosts([]);
+        setFacebookIdeasError(
+          "Sync Facebook posts first to generate content ideas."
+        );
+        return;
+      }
+
+      const ideas = await generateSuggestedFacebookPosts(posts);
+
+      setSuggestedFacebookPosts(ideas);
+
+      if (ideas.length === 0) {
+        setFacebookIdeasError(
+          "Not enough Facebook post data to generate ideas. Sync more posts and try again."
+        );
+      }
+    } catch (error) {
+      console.error(
+        "Failed to generate Facebook content ideas:",
+        error
+      );
+
+      setFacebookIdeasError(
+        error instanceof Error
+          ? error.message
+          : "Could not generate Facebook content ideas."
+      );
+    } finally {
+      setIsGeneratingFacebookIdeas(false);
+    }
+  }
+
 
   // --------------------------------
   //  LOADDATA & USE EFFECTS
   // --------------------------------
-
 
 
   async function loadDashboard(showLoader = true) {
@@ -753,6 +878,36 @@ export default function DashboardPage() {
   }, [activePlatform, facebookRange]);
 
 
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadFacebookRecommendations() {
+      try {
+        const posts = facebookInsights?.recentPosts ?? [];
+
+        const result =
+          await generateFacebookContentRecommendations(posts);
+
+        if (!cancelled) {
+          setFacebookRecommendations(result);
+        }
+      } catch (error) {
+        console.error(
+          "Facebook recommendations failed:",
+          error
+        );
+      }
+    }
+
+    void loadFacebookRecommendations();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [facebookInsights]);
+
+
   // --------------------------------
   // LOADING
   // --------------------------------
@@ -832,65 +987,19 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6">
 
-      {/* -------------------------------- */}
-      {/* HEADER */}
-      {/* -------------------------------- */}
 
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-3xl font-bold">
-            Dashboard
-          </h1>
+      {/* ------------------------------------- HEADER ------------------------------------*/}
 
-          <p className="text-gray-500 mt-1">
-            Manage your social content from one place.
-          </p>
-        </div>
-
-        <div className="flex flex-col gap-2 sm:flex-row">
-          {activePlatform === "Instagram" && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="lg"
-              onClick={handleInstagramSync}
-              loading={syncingInstagram}
-            >
-              {syncingInstagram ? "Syncing Instagram..." : "Sync Instagram"}
-            </Button>
-          )}
-
-          {activePlatform === "Facebook" && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="lg"
-              onClick={() => handleFacebookSync()}
-              loading={syncingFacebook}
-            >
-              {syncingFacebook ? "Syncing Facebook..." : "Sync Facebook"}
-            </Button>
-          )}
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="lg"
-            onClick={() => loadDashboard(false)}
-            loading={refreshing}
-          >
-            Refresh
-          </Button>
-
-          <Button
-            type="button"
-            size="lg"
-            onClick={() => setIsUploadOpen(true)}
-          >
-            + Upload Reel
-          </Button>
-        </div>
-      </div>
+      <DashboardHeader
+        activePlatform={activePlatform}
+        onInstagramSync={handleInstagramSync}
+        onFacebookSync={() => handleFacebookSync()}
+        onRefresh={() => loadDashboard(false)}
+        onUpload={() => setIsUploadOpen(true)}
+        syncingInstagram={syncingInstagram}
+        syncingFacebook={syncingFacebook}
+        refreshing={refreshing}
+      />
 
       {instagramSyncMessage && (
         <div
@@ -902,518 +1011,151 @@ export default function DashboardPage() {
       )}
 
 
+      {/* --------------------------------------- Platform Tabs ----------------------------------- */}
+      <PlatformTabs
+        activePlatform={activePlatform}
+        onChange={setActivePlatform}
+      />
 
-      {/* Platform Tabs */}
-      <div className="mb-6 flex flex-wrap gap-3 border-b border-gray-200 pb-4">
-        {(["Instagram", "Facebook", "Pinterest", "Snapchat"] as const).map(
-          (platform) => (
-            <button
-              key={platform}
-              type="button"
-              onClick={() => setActivePlatform(platform)}
-              className={`rounded-lg px-5 py-3 text-sm font-semibold transition ${activePlatform === platform
-                ? "bg-pink-600 text-white shadow"
-                : "bg-white text-gray-600 hover:bg-gray-100"
-                }`}
-            >
-              {platform}
-            </button>
-          )
-        )}
+      <div className="mb-4">
+        <PerformanceRangeTabs
+          value={
+            activePlatform === "Facebook"
+              ? facebookRange
+              : performanceRange
+          }
+          onChange={
+            activePlatform === "Facebook"
+              ? setFacebookRange
+              : setPerformanceRange
+          }
+        />
       </div>
 
-
-
-
-      {/* Other Platform Connection Panels */}
-      {activePlatform !== "Instagram" && (
-        <div className="mb-8 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-          <div className="mb-4">
-            <h2 className="text-xl font-bold text-gray-900">
-              {activePlatform} Dashboard
-            </h2>
-            <p className="mt-1 text-sm text-gray-500">
-              Connect your {activePlatform} account to manage its performance here.
-            </p>
-          </div>
-
-
-          {activePlatform === "Facebook" && (
-            <div className="rounded-xl bg-blue-50 p-4">
-              <p className="font-semibold text-blue-900">Facebook</p>
-
-              <p className="mt-1 text-sm text-blue-800">
-                Account connection and insights setup is in progress.
-              </p>
-
-              <div className="mt-4 rounded-xl border border-gray-200 bg-white p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="font-semibold text-gray-900">
-                      {facebookConnected ? facebookPageName : "Facebook Page"}
-                    </p>
-
-                    <p className="mt-1 text-sm text-gray-500">
-                      {facebookStatusLoading
-                        ? "Checking connection..."
-                        : facebookStatusMessage || "Facebook connection not checked yet."}
-                    </p>
-                  </div>
-
-                  <Button
-                    type="button"
-                    onClick={() => void checkFacebookConnection()}
-                    disabled={facebookStatusLoading}
-                  >
-                    {facebookStatusLoading ? "Checking..." : "Refresh Connection"}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
-
-
-          {/* -------------------------------- */}
-          {/* FACEBOOK CONNECT EDASHBOARD */}
-          {/* -------------------------------- */}
-
-
-
-          {activePlatform === "Facebook" && (
-            <div className="mb-8 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 mt-5 p-5">
-                <div>
-                  <h2 className="text-xl font-bold text-gray-900">
-                    Facebook Insights
-                  </h2>
-                  <p className="mt-1 text-sm text-gray-500">
-                    Real metrics fetched from your connected Facebook Page.
-                  </p>
-                </div>
-
-                {facebookInsights?.period && (
-                  <p className="text-sm text-gray-500">
-                    {facebookInsights.period.since} – {facebookInsights.period.until}
-                  </p>
-                )}
-              </div>
-
-              {facebookSyncMessage && (
-                <div
-                  role="status"
-                  className="rounded-xl border border-gray-200 bg-white p-4 text-sm text-gray-700"
-                >
-                  {facebookSyncMessage}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                {[
-                  {
-                    label: "Content Views",
-                    metric: "page_media_view",
-                  },
-                  {
-                    label: "Page Follows",
-                    metric: "page_follows",
-                  },
-                  {
-                    label: "Post Engagements",
-                    metric: "page_post_engagements",
-                  },
-                ].map(({ label, metric }) => {
-                  const entries =
-                    facebookInsights?.metrics?.[metric] ?? [];
-
-                  const values = entries.flatMap(
-                    (entry: { values?: Array<{ value?: number | Record<string, number> }> }) =>
-                      (entry.values ?? []).map((item) => item.value)
-                  );
-
-                  const total = values.reduce(
-                    (sum: number, value: number | Record<string, number> | undefined) => {
-                      if (typeof value === "number") return sum + value;
-                      if (value && typeof value === "object") {
-                        return sum + Object.values(value).reduce(
-                          (innerSum, number) =>
-                            innerSum + (typeof number === "number" ? number : 0),
-                          0
-                        );
-                      }
-                      return sum;
-                    },
-                    0
-                  );
-
-                  const isLifetimeMetric = metric === "page_follows";
-
-                  return (
-                    <div
-                      key={metric}
-                      className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm"
-                    >
-                      <p className="text-sm font-medium text-gray-500">{label}</p>
-                      <p className="mt-3 text-3xl font-bold text-gray-900">
-                        {entries.length > 0
-                          ? total.toLocaleString()
-                          : "—"}
-                      </p>
-                      <p className="mt-2 text-xs text-gray-500">
-                        {entries.length === 0
-                          ? "Sync to load data"
-                          : isLifetimeMetric
-                            ? "Reported values from Meta"
-                            : "Total of returned daily values"}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {!facebookInsights && !syncingFacebook && (
-                <div className="rounded-xl border border-dashed border-gray-300 bg-white p-5 text-sm text-gray-600">
-                  Click <strong>Sync Facebook</strong> to load the latest available
-                  Insights data.
-                </div>
-              )}
-
-
-
-              <div className="mb-4 flex flex-wrap gap-2 mt-5 p-5">
-                <button
-                  type="button"
-                  onClick={() => setFacebookRange(7)}
-                  className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${facebookRange === 7
-                    ? "bg-blue-600 text-white"
-                    : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                    }`}
-                >
-                  Last 7 Days
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setFacebookRange(30)}
-                  className={`rounded-lg px-4 py-2 text-sm font-semibold transition ${facebookRange === 30
-                    ? "bg-blue-600 text-white"
-                    : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-                    }`}
-                >
-                  Last 30 Days
-                </button>
-              </div>
-
-
-              <FacebookInsightsCharts
-                views={getFacebookDailyData("page_media_view")}
-                engagements={getFacebookDailyData("page_post_engagements")}
-              />
-
-              {/* Facebook Recent Posts */}
-              <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-                <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-bold text-gray-900">
-                      Recent Facebook Posts
-                    </h2>
-                    <p className="mt-1 text-sm text-gray-500">
-                      Posts published during the selected {facebookRange}-day period
-                    </p>
-                  </div>
-
-                  <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
-                    {facebookInsights?.postMetrics?.postsCount ?? 0} posts
-                  </span>
-                </div>
-
-                {!facebookInsights ? (
-                  <p className="text-sm text-gray-500">
-                    Facebook insights load hone ka wait karein.
-                  </p>
-                ) : facebookInsights.postsError ? (
-                  <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
-                    <p className="font-semibold">Posts load nahi ho sake</p>
-                    <p className="mt-1">{facebookInsights.postsError}</p>
-                  </div>
-                ) : !facebookInsights.recentPosts?.length ? (
-                  <div className="rounded-lg bg-gray-50 p-5 text-sm text-gray-600">
-                    Is date range mein koi Facebook post nahi mili.
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {facebookInsights.recentPosts.map((post: {
-                      id: string;
-                      created_time?: string;
-                      shares?: { count?: number };
-                      reactions?: { summary?: { total_count?: number } };
-                      comments?: { summary?: { total_count?: number } };
-                      message?: string;
-                      permalink_url?: string;
-                    }) => (
-                      <div
-                        key={post.id}
-                        className="rounded-xl border border-gray-100 p-4"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="whitespace-pre-wrap break-words text-sm font-semibold text-gray-900">
-                              {post.message?.trim() || "No text in this post"}
-                            </p>
-
-                            <p className="mt-1 text-xs text-gray-500">
-                              {post.created_time
-                                ? new Date(post.created_time).toLocaleString()
-                                : "Publish date unavailable"}
-                            </p>
-                          </div>
-
-                          <a
-                            href={post.permalink_url || `https://www.facebook.com/${post.id}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-sm font-medium text-blue-600 hover:underline"
-                          >
-                            View post ↗
-                          </a>
-                        </div>
-
-                        <div className="mt-4 flex flex-wrap gap-4 text-sm text-gray-600">
-                          <span>
-                            👍 Likes: {post.reactions?.summary?.total_count ?? 0}
-                          </span>
-
-                          <span>
-                            💬 Comments: {post.comments?.summary?.total_count ?? 0}
-                          </span>
-
-                          {typeof post.shares?.count === "number" && (
-                            <span>
-                              ↗ Shares: {post.shares.count}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {facebookInsights?.postMetrics && (
-                  <div className="mt-6 border-t border-gray-200 pt-5">
-                    <h3 className="mb-3 font-semibold text-gray-900">
-                      Engagement totals
-                    </h3>
-
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                      <div className="rounded-xl bg-gray-50 p-3">
-                        <p className="text-xs text-gray-500">Posts</p>
-                        <p className="mt-1 text-xl font-bold text-gray-900">
-                          {facebookInsights.postMetrics.postsCount}
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl bg-gray-50 p-3">
-                        <p className="text-xs text-gray-500">Likes</p>
-                        <p className="mt-1 text-xl font-bold text-gray-900">
-                          {facebookInsights.postMetrics.likes}
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl bg-gray-50 p-3">
-                        <p className="text-xs text-gray-500">Comments</p>
-                        <p className="mt-1 text-xl font-bold text-gray-900">
-                          {facebookInsights.postMetrics.comments}
-                        </p>
-                      </div>
-
-                      <div className="rounded-xl bg-gray-50 p-3">
-                        <p className="text-xs text-gray-500">Shares</p>
-                        <p className="mt-1 text-xl font-bold text-gray-900">
-                          {facebookInsights.postMetrics.sharesAvailable
-                            ? facebookInsights.postMetrics.shares
-                            : "—"}
-                        </p>
-                      </div>
-                    </div>
-
-                    <p className="mt-3 text-xs text-gray-400">
-                      Saves are not currently available through this API response.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-            </div>
-          )}
-
-
-          {activePlatform === "Pinterest" && (
-            <div className="rounded-xl bg-red-50 p-4">
-              <p className="font-semibold text-red-900">Pinterest</p>
-              <p className="mt-1 text-sm text-red-800">
-                API access approval is pending. Connection will be enabled after approval.
-              </p>
-              <p className="mt-2 text-sm font-medium text-gray-500">
-                {platformConfig.syncLabel} will be available after connection setup.
-              </p>
-            </div>
-          )}
-
-          {activePlatform === "Snapchat" && (
-            <div className="rounded-xl bg-yellow-50 p-4">
-              <p className="font-semibold text-yellow-900">Snapchat</p>
-              <p className="mt-1 text-sm text-yellow-800">
-                Snapchat API connection setup is pending.
-              </p>
-              <p className="mt-2 text-sm font-medium text-gray-500">
-                {platformConfig.syncLabel} will be available after connection setup.
-              </p>
-            </div>
-          )}
-        </div>
-      )}
-
-
-      {activePlatform === "Instagram" && (
-
-        <div className="mb-4 flex flex-wrap gap-2">
-          <button
-            onClick={() => setPerformanceRange(7)}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${performanceRange === 7
-              ? "bg-blue-600 text-white"
-              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-              }`}
-          >
-            Last 7 Days
-          </button>
-
-          <button
-            onClick={() => setPerformanceRange(30)}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${performanceRange === 30
-              ? "bg-blue-600 text-white"
-              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-              }`}
-          >
-            Last 30 Days
-          </button>
-
-          <button
-            onClick={() => setPerformanceRange("all")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${performanceRange === "all"
-              ? "bg-blue-600 text-white"
-              : "bg-gray-100 text-gray-700 hover:bg-gray-200"
-              }`}
-          >
-            All Time
-          </button>
-        </div>
-      )}
-
+      {/* -------------------------- INSTAGRAM CONNECT EDASHBOARD  ------------------------------------------------ */}
 
 
       {activePlatform === "Instagram" && (
         <>
 
           {/* INSTAGRAM ACCOUNT & CONTENT ACTIONS */}
-          <section className="rounded-xl border bg-white p-5 shadow-sm">
+
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="mb-5">
-              <h2 className="text-xl font-bold text-gray-900">
+              <h2 className="text-xl font-bold text-slate-900">
                 Instagram Integration
               </h2>
-              <p className="mt-1 text-sm text-gray-500">
-                Connect your account, import posts, and refresh Instagram data.
+              <p className="mt-1 text-sm text-slate-500">
+                Manage your Instagram connection, import posts and sync performance data.
               </p>
             </div>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              {/* Connect Instagram */}
 
-              <div className="rounded-lg border p-4">
-                <h3 className="font-semibold">Instagram Account</h3>
-
-                <p className="mt-2 text-sm text-gray-500">
-                  {checkingInstagram
-                    ? "Checking Instagram connection..."
-                    : instagramConnected
-                      ? `Connected${instagramUsername ? ` as @${instagramUsername}` : ""}`
-                      : "No Instagram account connected."}
-                </p>
-
-                {instagramConnected ? (
+              {/* Instagram Account */}
+              <IntegrationCard
+                title="Instagram Account"
+                description="Connect and manage your Instagram account."
+                icon={Camera}
+                iconColor="text-pink-600"
+                iconBackground="bg-pink-50"
+                status={
+                  checkingInstagram ? (
+                    <p>Checking Instagram connection...</p>
+                  ) : instagramConnected ? (
+                    <p className="font-medium text-emerald-700">
+                      <span className="mr-2 inline-block h-2 w-2 rounded-full bg-emerald-500" />
+                      Connected
+                      {instagramUsername ? ` as @${instagramUsername}` : ""}
+                    </p>
+                  ) : (
+                    <p className="text-slate-500">
+                      No Instagram account connected.
+                    </p>
+                  )
+                }
+                action={
                   <button
                     type="button"
                     onClick={() => {
                       window.location.href = "/api/instagram/connect";
                     }}
-                    className="mt-4 w-full rounded-lg border px-4 py-2 text-sm font-medium hover:bg-gray-50"
                     disabled={checkingInstagram}
+                    className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${instagramConnected
+                      ? "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      : "bg-blue-600 text-white hover:bg-blue-700"
+                      }`}
                   >
-                    Reconnect Account
+                    {checkingInstagram
+                      ? "Checking..."
+                      : instagramConnected
+                        ? "Reconnect Account"
+                        : "Connect Account"}
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.location.href = "/api/instagram/connect";
-                    }}
-                    className="mt-4 w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
-                    disabled={checkingInstagram}
-                  >
-                    {checkingInstagram ? "Checking..." : "Connect Account"}
-                  </button>
-                )}
-              </div>
-
+                }
+              />
 
               {/* Import Posts */}
-              <div className="rounded-lg border p-4">
-                <h3 className="font-semibold">Import Posts</h3>
-                <p className="mt-2 text-sm text-gray-500">
-                  Bring Instagram posts into your Content Library.
-                </p>
-
-
-                <button
-                  type="button"
-                  onClick={handleInstagramImport}
-                  disabled={importingInstagram}
-                  className="mt-4 w-full rounded-lg border px-4 py-2 text-sm font-medium hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {importingInstagram ? "Importing Posts..." : "Import Posts"}
-                </button>
-
-                {instagramImportMessage && (
-                  <p
-                    role="status"
-                    className="mt-3 text-sm text-gray-700"
-                  >
-                    {instagramImportMessage}
+              <IntegrationCard
+                title="Import Posts"
+                description="Bring your existing Instagram posts into your Content Library."
+                icon={Download}
+                iconColor="text-violet-600"
+                iconBackground="bg-violet-50"
+                status={
+                  <p className="text-slate-500">
+                    Import your existing content to manage it from MegaWatch.
                   </p>
-                )}
+                }
+                action={
+                  <div>
+                    <button
+                      type="button"
+                      onClick={handleInstagramImport}
+                      disabled={importingInstagram}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {importingInstagram ? "Importing Posts..." : "Import Posts"}
+                    </button>
 
-              </div>
+                    {instagramImportMessage && (
+                      <p role="status" className="mt-3 text-sm text-slate-600">
+                        {instagramImportMessage}
+                      </p>
+                    )}
+                  </div>
+                }
+              />
 
-              {/* Existing Sync */}
-              <div className="rounded-lg border p-4">
-                <h3 className="font-semibold">Sync Instagram</h3>
-                <p className="mt-2 text-sm text-gray-500">
-                  Refresh saved Instagram performance and content data.
-                </p>
+              {/* Sync Instagram */}
+              <IntegrationCard
+                title="Sync Instagram"
+                description="Refresh saved Instagram performance and content data."
+                icon={RefreshCw}
+                iconColor="text-blue-600"
+                iconBackground="bg-blue-50"
+                status={
+                  <p className="text-slate-500">
+                    Keep your dashboard updated with the latest available data.
+                  </p>
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={handleInstagramSync}
+                    disabled={syncingInstagram}
+                    className="w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {syncingInstagram ? "Syncing..." : "Sync Instagram"}
+                  </button>
+                }
+              />
 
-                <button
-                  type="button"
-                  onClick={handleInstagramSync}
-                  disabled={syncingInstagram}
-                  className="mt-4 w-full rounded-lg bg-black px-4 py-2 text-sm font-medium text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {syncingInstagram ? "Syncing..." : "Sync Instagram"}
-                </button>
-              </div>
             </div>
           </section>
 
-
-
           {/* INSTAGRAM PERFORMANCE */}
+
           <section className="mb-8">
             <div className="mb-4">
               <h2 className="text-xl font-bold text-gray-900">
@@ -1424,1653 +1166,633 @@ export default function DashboardPage() {
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <p className="text-sm text-gray-500">Reels Tracked</p>
-                <p className="mt-2 text-2xl font-bold text-gray-900">
-                  {data.instagramPerformance.reelsTracked}
-                </p>
-              </div>
 
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <p className="text-sm text-gray-500">Total Views</p>
-                <p className="mt-2 text-2xl font-bold text-gray-900">
-                  {new Intl.NumberFormat("en-IN").format(
+            {/* INSTAGRAM Stats Cards  */}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  label: "Reels Tracked",
+                  value: data.instagramPerformance.reelsTracked.toLocaleString("en-IN"),
+                  description: "Instagram reels in your tracking data",
+                  icon: Clapperboard,
+                  iconColor: "text-violet-600",
+                  iconBackground: "bg-violet-50",
+                },
+                {
+                  label: "Total Views",
+                  value: new Intl.NumberFormat("en-IN").format(
                     data.instagramPerformance.views
-                  )}
-                </p>
-              </div>
-
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <p className="text-sm text-gray-500">Total Reach</p>
-                <p className="mt-2 text-2xl font-bold text-gray-900">
-                  {new Intl.NumberFormat("en-IN").format(
+                  ),
+                  description: "Total views across tracked content",
+                  icon: Eye,
+                  iconColor: "text-blue-600",
+                  iconBackground: "bg-blue-50",
+                },
+                {
+                  label: "Total Reach",
+                  value: new Intl.NumberFormat("en-IN").format(
                     data.instagramPerformance.reach
-                  )}
-                </p>
-              </div>
-
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <p className="text-sm text-gray-500">Engagement Rate</p>
-                <p className="mt-2 text-2xl font-bold text-gray-900">
-                  {data.instagramPerformance.engagementRate.toFixed(2)}%
-                </p>
-              </div>
-
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <p className="text-sm text-gray-500">Likes</p>
-                <p className="mt-2 text-2xl font-bold text-gray-900">
-                  {new Intl.NumberFormat("en-IN").format(
+                  ),
+                  description: "Accounts reached",
+                  icon: Users,
+                  iconColor: "text-cyan-600",
+                  iconBackground: "bg-cyan-50",
+                },
+                {
+                  label: "Engagement Rate",
+                  value: `${data.instagramPerformance.engagementRate.toFixed(2)}%`,
+                  description: "Average engagement rate",
+                  icon: TrendingUp,
+                  iconColor: "text-emerald-600",
+                  iconBackground: "bg-emerald-50",
+                },
+                {
+                  label: "Likes",
+                  value: new Intl.NumberFormat("en-IN").format(
                     data.instagramPerformance.likes
-                  )}
-                </p>
-              </div>
-
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <p className="text-sm text-gray-500">Comments</p>
-                <p className="mt-2 text-2xl font-bold text-gray-900">
-                  {new Intl.NumberFormat("en-IN").format(
+                  ),
+                  description: "Total likes received",
+                  icon: Heart,
+                  iconColor: "text-rose-600",
+                  iconBackground: "bg-rose-50",
+                },
+                {
+                  label: "Comments",
+                  value: new Intl.NumberFormat("en-IN").format(
                     data.instagramPerformance.comments
-                  )}
-                </p>
-              </div>
-
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <p className="text-sm text-gray-500">Shares</p>
-                <p className="mt-2 text-2xl font-bold text-gray-900">
-                  {new Intl.NumberFormat("en-IN").format(
+                  ),
+                  description: "Total comments received",
+                  icon: MessageCircle,
+                  iconColor: "text-indigo-600",
+                  iconBackground: "bg-indigo-50",
+                },
+                {
+                  label: "Shares",
+                  value: new Intl.NumberFormat("en-IN").format(
                     data.instagramPerformance.shares
-                  )}
-                </p>
-              </div>
-
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <p className="text-sm text-gray-500">Saves</p>
-                <p className="mt-2 text-2xl font-bold text-gray-900">
-                  {new Intl.NumberFormat("en-IN").format(
+                  ),
+                  description: "Total content shares",
+                  icon: Send,
+                  iconColor: "text-sky-600",
+                  iconBackground: "bg-sky-50",
+                },
+                {
+                  label: "Saves",
+                  value: new Intl.NumberFormat("en-IN").format(
                     data.instagramPerformance.saves
-                  )}
-                </p>
-              </div>
+                  ),
+                  description: "Total content saves",
+                  icon: Bookmark,
+                  iconColor: "text-amber-600",
+                  iconBackground: "bg-amber-50",
+                },
+              ].map((stat) => (
+                <StatCard
+                  key={stat.label}
+                  {...stat}
+                />
+              ))}
             </div>
+
           </section>
 
-
-          {/* INSTAGRAM PERFORMANCE CHART */}
+          {/* PLATFORM PERFORMANCE CHART */}
           <div className="mt-8">
-            <InstagramPerformanceChart data={instagramHistory} />
+            <PlatformPerformanceChart
+              activePlatform={activePlatform}
+              instagramData={instagramHistory}
+              facebookViews={getFacebookDailyData("page_media_view")}
+              facebookEngagements={getFacebookDailyData("page_post_engagements")}
+            />
           </div>
 
 
           {/* Suggested Next Reels */}
-          <section className="mb-8 rounded-xl border bg-white p-6 shadow-sm">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h2 className="text-xl font-semibold">
-                  Suggested Next Reels
-                </h2>
-                <p className="mt-1 text-sm text-gray-500">
-                  Generate new Reel ideas based on your best-performing topics.
-                </p>
-              </div>
-
-              <button
-                onClick={handleGenerateIdeas}
-                disabled={isGeneratingIdeas}
-                className="rounded-lg bg-blue-600 px-5 py-2.5 font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {isGeneratingIdeas ? "Generating..." : "Generate Ideas"}
-              </button>
-            </div>
-
-            {ideasError && (
-              <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
-                {ideasError}
-              </p>
-            )}
-
-            {suggestedReels.length === 0 && !ideasError && (
-              <p className="mt-4 text-sm text-gray-500">
-                Click Generate Ideas to create your next Reel concepts.
-              </p>
-            )}
-
-            {suggestedReels.length > 0 && (
-              <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                {suggestedReels.map((idea, index) => (
-                  <article
-                    key={`${idea.title}-${index}`}
-                    className="rounded-lg border border-gray-200 p-4"
-                  >
-
-                    <p className="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">
-                      Source Reel
-                    </p>
-
-                    <p className="mb-2 text-sm font-medium text-indigo-700">
-                      {idea.sourceTitle}
-                    </p>
-
-                    <h3 className="font-semibold">{idea.title}</h3>
-
-
-                    <p className="mt-3 text-sm font-medium text-blue-700">
-                      Hook
-                    </p>
-                    <p className="mt-1 text-sm text-gray-700">
-                      {idea.hook}
-                    </p>
-
-                    <p className="mt-3 text-sm font-medium text-gray-700">
-                      Caption
-                    </p>
-                    <p className="mt-1 text-sm text-gray-600">
-                      {idea.caption}
-                    </p>
-
-                    <p className="mt-3 text-sm text-gray-600">
-                      <span className="font-medium">Hashtags:</span>{" "}
-                      {idea.hashtags}
-                    </p>
-
-                    <p className="mt-2 text-sm text-gray-600">
-                      <span className="font-medium">CTA:</span>{" "}
-                      {idea.cta}
-                    </p>
-
-                    <p className="mt-3 border-t pt-3 text-sm text-gray-500">
-                      {idea.reason}
-                    </p>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-
-
-
+          <SuggestedIdeas
+            title="Suggested Next Reels"
+            description="Generate new Reel ideas based on your best-performing topics."
+            sourceLabel="Source Reel"
+            ideas={suggestedReels}
+            onGenerate={handleGenerateIdeas}
+            isGenerating={isGeneratingIdeas}
+            error={ideasError}
+            emptyMessage="Click Generate Ideas to create your next Reel concepts."
+            generatingMessage="Generating Reel ideas..."
+            generatingDescription="Analysing your best-performing Reel topics."
+          />
 
 
           {/* Content Recommendations */}
-          <section className="mb-8 rounded-xl border bg-white p-6 shadow-sm">
-            <div className="mb-5">
-              <h2 className="text-xl font-semibold">
-                Content Recommendations
-              </h2>
-              <p className="mt-1 text-sm text-gray-500">
-                Suggestions based on your recorded Instagram performance.
-              </p>
-            </div>
-
-            {recommendations.length === 0 ? (
-              <p className="text-sm text-gray-500">
-                Sync your Instagram content to generate recommendations.
-              </p>
-            ) : (
-              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                {recommendations.map((item, index) => (
-                  <article
-                    key={`${item.title}-${index}`}
-                    className="rounded-lg border border-gray-200 p-4"
-                  >
-                    <span
-                      className={`inline-block rounded-full px-2 py-1 text-xs font-medium ${item.type === "success"
-                        ? "bg-green-100 text-green-700"
-                        : item.type === "caution"
-                          ? "bg-amber-100 text-amber-700"
-                          : "bg-blue-100 text-blue-700"
-                        }`}
-                    >
-                      {item.type === "success"
-                        ? "Opportunity"
-                        : item.type === "caution"
-                          ? "Needs data"
-                          : "Suggestion"}
-                    </span>
-
-                    <h3 className="mt-3 font-semibold">
-                      {item.title}
-                    </h3>
-
-                    <p className="mt-2 text-sm leading-6 text-gray-600">
-                      {item.reason}
-                    </p>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-
-
+          <ContentRecommendations
+            title="Content Recommendations"
+            description="Suggestions based on your recorded Instagram performance."
+            recommendations={recommendations}
+            emptyMessage="Sync your Instagram content to generate recommendations."
+          />
 
 
           {/* TOP PERFORMING REELS */}
-          <section className="mt-8">
-            <div className="mb-4">
-              <h2 className="text-xl font-bold text-gray-900">
-                Top-Performing Reels
-              </h2>
-              <p className="text-sm text-gray-500">
-                Your best Instagram content by views and engagement
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-              {/* TOP BY VIEWS */}
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <h3 className="mb-4 text-lg font-semibold text-gray-900">
-                  Top 5 by Views
-                </h3>
-
-                {topReels.topByViews.length === 0 ? (
-                  <p className="text-sm text-gray-500">
-                    No Instagram performance data available yet.
-                  </p>
-                ) : (
-                  <div className="space-y-4">
-                    {topReels.topByViews.map((reel, index) => (
-                      <Link
-                        key={reel.content_id}
-                        href={`/content-library/${reel.content_id}`}
-                        className="flex items-center justify-between gap-4 rounded-lg p-3 transition hover:bg-gray-50"
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gray-100 text-sm font-bold">
-                            {index + 1}
-                          </span>
-
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-gray-900">
-                              {reel.title}
-                            </p>
-                            <p className="text-xs text-gray-500">
-                              Reach:{" "}
-                              {new Intl.NumberFormat("en-IN").format(reel.reach)}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="shrink-0 text-right">
-                          <p className="font-bold text-gray-900">
-                            {new Intl.NumberFormat("en-IN").format(reel.views)}
-                          </p>
-                          <p className="text-xs text-gray-500">views</p>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* TOP BY ENGAGEMENT */}
-              <div className="rounded-xl border bg-white p-5 shadow-sm">
-                <h3 className="mb-4 text-lg font-semibold text-gray-900">
-                  Top 5 by Engagement
-                </h3>
-
-                {topReels.topByEngagement.length === 0 ? (
-                  <p className="text-sm text-gray-500">
-                    No Instagram performance data available yet.
-                  </p>
-                ) : (
-                  <div className="space-y-4">
-                    {topReels.topByEngagement.map((reel, index) => (
-                      <Link
-                        key={reel.content_id}
-                        href={`/content-library/${reel.content_id}`}
-                        className="flex items-center justify-between gap-4 rounded-lg p-3 transition hover:bg-gray-50"
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gray-100 text-sm font-bold">
-                            {index + 1}
-                          </span>
-
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-gray-900">
-                              {reel.title}
-                            </p>
-                            <p className="text-xs text-gray-500">
-                              {new Intl.NumberFormat("en-IN").format(reel.likes)} likes
-                              {" · "}
-                              {new Intl.NumberFormat("en-IN").format(reel.comments)} comments
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="shrink-0 text-right">
-                          <p className="font-bold text-gray-900">
-                            {reel.engagement_rate.toFixed(2)}%
-                          </p>
-                          <p className="text-xs text-gray-500">engagement</p>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
-
-
-
-
+          <TopPerformingContent
+            platform="Instagram"
+            instagramTopByViews={topReels.topByViews}
+            instagramTopByEngagement={topReels.topByEngagement}
+          />
 
           {/* REEL PERFORMANCE COMPARISON */}
-          <section className="mt-8">
-            <div className="mb-4">
-              <h2 className="text-xl font-bold text-gray-900">
-                Reel Performance Comparison
-              </h2>
-              <p className="text-sm text-gray-500">
-                Compare views, reach and engagement across your top reels.
-              </p>
-            </div>
-
-            <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
-              <table className="w-full min-w-[750px] text-left text-sm">
-                <thead className="border-b bg-gray-50 text-gray-600">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Reel</th>
-                    <th className="px-4 py-3 font-semibold">Views</th>
-                    <th className="px-4 py-3 font-semibold">Reach</th>
-                    <th className="px-4 py-3 font-semibold">Likes</th>
-                    <th className="px-4 py-3 font-semibold">Comments</th>
-                    <th className="px-4 py-3 font-semibold">Shares</th>
-                    <th className="px-4 py-3 font-semibold">Saves</th>
-                    <th className="px-4 py-3 font-semibold">Engagement</th>
-                  </tr>
-                </thead>
-
-                <tbody className="divide-y">
-                  {topReels.topByViews.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={8}
-                        className="px-4 py-8 text-center text-gray-500"
-                      >
-                        No Instagram performance data available yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    topReels.topByViews.map((reel) => (
-                      <tr
-                        key={reel.content_id}
-                        className="transition hover:bg-gray-50"
-                      >
-                        <td className="max-w-[220px] px-4 py-3">
-                          <Link
-                            href={`/content-library/${reel.content_id}`}
-                            className="font-medium text-gray-900 hover:underline"
-                          >
-                            <span className="block truncate">
-                              {reel.title}
-                            </span>
-                          </Link>
-                        </td>
-
-                        <td className="px-4 py-3 font-semibold">
-                          {new Intl.NumberFormat("en-IN").format(reel.views)}
-                        </td>
-                        <td className="px-4 py-3">
-                          {new Intl.NumberFormat("en-IN").format(reel.reach)}
-                        </td>
-                        <td className="px-4 py-3">
-                          {new Intl.NumberFormat("en-IN").format(reel.likes)}
-                        </td>
-                        <td className="px-4 py-3">
-                          {new Intl.NumberFormat("en-IN").format(reel.comments)}
-                        </td>
-                        <td className="px-4 py-3">
-                          {new Intl.NumberFormat("en-IN").format(reel.shares)}
-                        </td>
-                        <td className="px-4 py-3">
-                          {new Intl.NumberFormat("en-IN").format(reel.saves)}
-                        </td>
-                        <td className="px-4 py-3 font-semibold">
-                          {reel.engagement_rate.toFixed(2)}%
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          <PerformanceComparison
+            platform="Instagram"
+            instagramReels={topReels.topByViews}
+          />
 
         </>
       )}
 
 
+      {/* ------------------------------  FACEBOOK CONNECT EDASHBOARD ---------------------------------------------- */}
 
 
+      {activePlatform === "Facebook" && (
 
+        <>
 
-
-      {/* -------------------------------- */}
-      {/* STATS */}
-      {/* -------------------------------- */}
-
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-
-        <div className="bg-white border rounded-xl p-4">
-          <p className="text-sm text-gray-500">
-            Total
-          </p>
-
-          <p className="text-2xl font-bold mt-1">
-            {data.total}
-          </p>
-        </div>
-
-        <div className="bg-white border rounded-xl p-4">
-          <p className="text-sm text-gray-500">
-            Uploaded
-          </p>
-
-          <p className="text-2xl font-bold mt-1">
-            {data.uploaded}
-          </p>
-        </div>
-
-        <div className="bg-white border rounded-xl p-4">
-          <p className="text-sm text-gray-500">
-            Processing
-          </p>
-
-          <p className="text-2xl font-bold mt-1">
-            {data.processing}
-          </p>
-        </div>
-
-        <div className="bg-white border rounded-xl p-4">
-          <p className="text-sm text-gray-500">
-            Ready
-          </p>
-
-          <p className="text-2xl font-bold mt-1">
-            {data.ready}
-          </p>
-        </div>
-
-        <div className="bg-white border rounded-xl p-4">
-          <p className="text-sm text-gray-500">
-            Scheduled
-          </p>
-
-          <p className="text-2xl font-bold mt-1">
-            {data.scheduled}
-          </p>
-        </div>
-
-        <div className="bg-white border rounded-xl p-4">
-          <p className="text-sm text-gray-500">
-            Published
-          </p>
-
-          <p className="text-2xl font-bold mt-1">
-            {data.published}
-          </p>
-        </div>
-
-      </div>
-
-      {/* -------------------------------- */}
-      {/* CONTENT PIPELINE */}
-      {/* -------------------------------- */}
-
-      <div className="bg-white border rounded-xl p-5">
-
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-
-          <div>
-            <h2 className="text-lg font-semibold">
-              Content Pipeline
-            </h2>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Track your content from upload to publishing.
-            </p>
-          </div>
-
-          <div className="text-sm text-gray-500">
-            {data.total} total reels
-          </div>
-
-        </div>
-
-        {/* Pipeline */}
-
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 mt-5">
-
-          {/* Uploaded */}
-
-          <div className="border rounded-lg p-4">
-
-            <div className="flex items-center justify-between">
-
-              <p className="text-sm text-gray-500">
-                Uploaded
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-5">
+              <h2 className="text-xl font-bold text-slate-900">
+                Facebook Integration
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Manage your Facebook Page, import existing posts and sync performance data.
               </p>
-
-              <span className="text-lg">
-                📥
-              </span>
-
             </div>
 
-            <p className="text-2xl font-bold mt-2">
-              {data.uploaded}
-            </p>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {/* FACEBOOK PAGE */}
+              <IntegrationCard
+                title="Facebook Page"
+                description="Connect and manage your Facebook Page."
+                icon={Users}
+                iconColor="text-blue-600"
+                iconBackground="bg-blue-50"
+                status={
+                  <div className="space-y-3">
+                    <div>
+                      <p className="font-semibold text-slate-900">
+                        {facebookConnected ? facebookPageName : "Facebook Page"}
+                      </p>
 
-            <div className="h-2 bg-gray-100 rounded-full mt-3 overflow-hidden">
+                      <p className="mt-1 text-sm text-slate-500">
+                        {facebookStatusLoading
+                          ? "Checking connection..."
+                          : facebookStatusMessage || "Facebook connection not checked yet."}
+                      </p>
+                    </div>
 
-              <div
-                className="h-full bg-gray-400 rounded-full"
-                style={{
-                  width: `${data.total > 0
-                    ? Math.min(
-                      (data.uploaded / data.total) * 100,
-                      100
-                    )
-                    : 0
-                    }%`,
-                }}
+                    <p className={`text-sm font-medium ${facebookConnected
+                      ? "text-emerald-700"
+                      : "text-slate-500"
+                      }`}>
+                      {facebookConnected ? "Connected" : "Not connected"}
+                    </p>
+                  </div>
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={() => void checkFacebookConnection()}
+                    disabled={facebookStatusLoading}
+                    className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${facebookConnected
+                      ? "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      : "bg-blue-600 text-white hover:bg-blue-700"
+                      }`}
+                  >
+                    {facebookStatusLoading
+                      ? "Checking..."
+                      : "Refresh Connection"}
+                  </button>
+                }
               />
 
-            </div>
+              {/* IMPORT FACEBOOK POSTS */}
+              <IntegrationCard
+                title="Import Posts"
+                description="Bring your existing Facebook Page posts into your Content Library."
+                icon={Download}
+                iconColor="text-violet-600"
+                iconBackground="bg-violet-50"
+                status={
+                  <div className="space-y-3">
+                    <p className="text-sm text-slate-500">
+                      Import your existing Facebook content to manage it from MegaWatch.
+                    </p>
 
-          </div>
-
-
-          {/* Ready */}
-
-          <div className="border rounded-lg p-4">
-
-            <div className="flex items-center justify-between">
-
-              <p className="text-sm text-gray-500">
-                Ready
-              </p>
-
-              <span className="text-lg">
-                ✅
-              </span>
-
-            </div>
-
-            <p className="text-2xl font-bold mt-2">
-              {data.ready}
-            </p>
-
-            <div className="h-2 bg-gray-100 rounded-full mt-3 overflow-hidden">
-
-              <div
-                className="h-full bg-blue-500 rounded-full"
-                style={{
-                  width: `${data.total > 0
-                    ? Math.min(
-                      (data.ready / data.total) * 100,
-                      100
-                    )
-                    : 0
-                    }%`,
-                }}
+                    {facebookImportMessage && (
+                      <p
+                        role="status"
+                        className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600"
+                      >
+                        {facebookImportMessage}
+                      </p>
+                    )}
+                  </div>
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={handleFacebookImport}
+                    disabled={importingFacebook || !facebookConnected}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {importingFacebook ? "Importing Posts..." : "Import Posts"}
+                  </button>
+                }
               />
 
-            </div>
+              {/* SYNC FACEBOOK */}
+              <IntegrationCard
+                title="Sync Facebook"
+                description="Refresh saved Facebook insights and content performance data."
+                icon={RefreshCw}
+                iconColor="text-blue-600"
+                iconBackground="bg-blue-50"
+                status={
+                  <div className="space-y-3">
+                    <p className="text-sm text-slate-500">
+                      Keep your dashboard updated with the latest available Facebook data.
+                    </p>
 
-          </div>
-
-
-          {/* Scheduled */}
-
-          <div className="border rounded-lg p-4">
-
-            <div className="flex items-center justify-between">
-
-              <p className="text-sm text-gray-500">
-                Scheduled
-              </p>
-
-              <span className="text-lg">
-                📅
-              </span>
-
-            </div>
-
-            <p className="text-2xl font-bold mt-2">
-              {data.scheduled}
-            </p>
-
-            <div className="h-2 bg-gray-100 rounded-full mt-3 overflow-hidden">
-
-              <div
-                className="h-full bg-purple-500 rounded-full"
-                style={{
-                  width: `${data.total > 0
-                    ? Math.min(
-                      (data.scheduled / data.total) * 100,
-                      100
-                    )
-                    : 0
-                    }%`,
-                }}
+                    {facebookSyncMessage && (
+                      <p
+                        role="status"
+                        className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600"
+                      >
+                        {facebookSyncMessage}
+                      </p>
+                    )}
+                  </div>
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={() => void handleFacebookSync()}
+                    disabled={syncingFacebook || !facebookConnected}
+                    className="w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {syncingFacebook ? "Syncing..." : "Sync Facebook"}
+                  </button>
+                }
               />
-
             </div>
+          </section>
 
+
+          {/* Facebook Stats Card */}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {[
+              {
+                label: "Content Views",
+                metric: "page_media_view",
+                icon: Eye,
+                iconColor: "text-blue-600",
+                iconBackground: "bg-blue-50",
+              },
+              {
+                label: "Page Follows",
+                metric: "page_follows",
+                icon: Users,
+                iconColor: "text-violet-600",
+                iconBackground: "bg-violet-50",
+              },
+              {
+                label: "Post Engagements",
+                metric: "page_post_engagements",
+                icon: Activity,
+                iconColor: "text-emerald-600",
+                iconBackground: "bg-emerald-50",
+              },
+            ].map(({ label, metric, icon, iconColor, iconBackground }) => {
+              const entries = facebookInsights?.metrics?.[metric] ?? [];
+
+              const values = entries.flatMap(
+                (entry: {
+                  values?: Array<{
+                    value?: number | Record<string, number>;
+                  }>;
+                }) => (entry.values ?? []).map((item) => item.value)
+              );
+
+              const total = values.reduce(
+                (
+                  sum: number,
+                  value: number | Record<string, number> | undefined
+                ) => {
+                  if (typeof value === "number") return sum + value;
+
+                  if (value && typeof value === "object") {
+                    return (
+                      sum +
+                      Object.values(value).reduce(
+                        (innerSum, number) =>
+                          innerSum +
+                          (typeof number === "number" ? number : 0),
+                        0
+                      )
+                    );
+                  }
+
+                  return sum;
+                },
+                0
+              );
+
+              const isLifetimeMetric = metric === "page_follows";
+
+              return (
+                <StatCard
+                  key={metric}
+                  label={label}
+                  value={
+                    entries.length > 0
+                      ? total.toLocaleString("en-IN")
+                      : "—"
+                  }
+                  description={
+                    entries.length === 0
+                      ? "Sync to load data"
+                      : isLifetimeMetric
+                        ? "Reported values from Meta"
+                        : "Total of returned daily values"
+                  }
+                  icon={icon}
+                  iconColor={iconColor}
+                  iconBackground={iconBackground}
+                />
+              );
+            })}
           </div>
 
 
-          {/* Published */}
+          {/* FACEBOOK PERFORMANCE CHART*/}
 
-          <div className="border rounded-lg p-4">
-
-            <div className="flex items-center justify-between">
-
-              <p className="text-sm text-gray-500">
-                Published
-              </p>
-
-              <span className="text-lg">
-                🚀
-              </span>
-
-            </div>
-
-            <p className="text-2xl font-bold mt-2">
-              {data.published}
-            </p>
-
-            <div className="h-2 bg-gray-100 rounded-full mt-3 overflow-hidden">
-
-              <div
-                className="h-full bg-green-500 rounded-full"
-                style={{
-                  width: `${data.total > 0
-                    ? Math.min(
-                      (data.published / data.total) * 100,
-                      100
-                    )
-                    : 0
-                    }%`,
-                }}
-              />
-
-            </div>
-
-          </div>
-
-        </div>
-
-
-        {/* AI Coverage */}
-
-        <div className="border rounded-lg p-4 mt-4">
-
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-
-            <div>
-
-              <p className="font-medium">
-                AI Coverage
-              </p>
-
-              <p className="text-sm text-gray-500 mt-1">
-                {data.aiReady} of {data.total} reels
-                have AI analysis.
-              </p>
-
-            </div>
-
-            <p className="text-xl font-bold">
-              {data.total > 0
-                ? Math.round(
-                  (data.aiReady / data.total) * 100
-                )
-                : 0}
-              %
-            </p>
-
-          </div>
-
-          <div className="h-3 bg-gray-100 rounded-full mt-3 overflow-hidden">
-
-            <div
-              className="h-full bg-black rounded-full transition-all"
-              style={{
-                width: `${data.total > 0
-                  ? Math.min(
-                    (data.aiReady / data.total) * 100,
-                    100
-                  )
-                  : 0
-                  }%`,
-              }}
-            />
-
-          </div>
-
-        </div>
-
-      </div>
-
-      {/* -------------------------------- */}
-      {/* NEXT SCHEDULED REEL */}
-      {/* -------------------------------- */}
-
-      <div className="bg-white border rounded-xl p-5">
-
-        <div className="flex items-center justify-between gap-3">
-
-          <div>
-            <h2 className="text-lg font-semibold">
-              Next Scheduled Reel
-            </h2>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Your next upcoming publishing slot.
-            </p>
-          </div>
-
-          <span className="text-2xl">
-            📅
-          </span>
-
-        </div>
-
-        {data.nextScheduled ? (
-
-          <div className="mt-4 border rounded-xl p-5">
-
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
-
-              {/* Reel Info */}
-
-              <div className="min-w-0">
-
-                <div className="flex items-center gap-2">
-
-                  <span className="text-xs px-3 py-1 rounded-full bg-purple-100 text-purple-700">
-                    Scheduled
-                  </span>
-
+          <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-5">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50">
+                  <Users size={20} className="text-blue-600" />
                 </div>
 
-                <h3 className="text-xl font-semibold mt-3 truncate">
-                  {data.nextScheduled.title}
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    Facebook Performance
+                  </h2>
+                  <p className="text-sm text-slate-500">
+                    Monitor your Facebook Page views and post engagements.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-8">
+              <PlatformPerformanceChart
+                activePlatform={activePlatform}
+                instagramData={instagramHistory}
+                facebookViews={getFacebookDailyData("page_media_view")}
+                facebookEngagements={getFacebookDailyData("page_post_engagements")}
+              />
+            </div>
+
+          </section>
+
+
+          {/* SUGGESTED FACEBOOK POSTS */}
+
+          <SuggestedIdeas
+            title="Suggested Facebook Posts"
+            description="Generate Facebook content ideas based on your best-performing posts."
+            sourceLabel="Source Facebook Post"
+            ideas={suggestedFacebookPosts}
+            onGenerate={handleGenerateFacebookIdeas}
+            isGenerating={isGeneratingFacebookIdeas}
+            disabled={
+              syncingFacebook ||
+              !facebookInsights?.recentPosts?.length
+            }
+            error={facebookIdeasError}
+            emptyMessage="Sync your Facebook posts, then click Generate Ideas to create new content concepts."
+            generatingMessage="Generating Facebook content ideas..."
+            generatingDescription="Analysing your available post engagement data."
+          />
+
+          {/* FACEBOOK CONTENT RECOMMENDATIONS */}
+          <ContentRecommendations
+            title="Facebook Content Recommendations"
+            description="Suggestions based on your Facebook post engagement."
+            recommendations={facebookRecommendations}
+            emptyMessage="Sync Facebook posts to generate recommendations."
+          />
+
+          {/* TOP PERFORMING FACEBOOK POSTS */}
+          <TopPerformingContent
+            platform="Facebook"
+            facebookTopByEngagement={facebookPostPerformance.topByEngagement}
+          />
+
+          {/* FACEBOOK POST PERFORMANCE COMPARISON */}
+          <PerformanceComparison
+            platform="Facebook"
+            facebookPosts={facebookPostPerformance.topByEngagement}
+          />
+
+
+          {/* Facebook Recent Posts */}
+          <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold text-gray-900">
+                  Recent Facebook Posts
+                </h2>
+                <p className="mt-1 text-sm text-gray-500">
+                  Posts published during the selected {
+                    facebookRange === "all" ? "all-time" : `${facebookRange}-day`
+                  } period
+                </p>
+              </div>
+
+              <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
+                {facebookInsights?.postMetrics?.postsCount ?? 0} posts
+              </span>
+            </div>
+
+            {!facebookInsights ? (
+              <p className="text-sm text-gray-500">
+                Facebook insights load hone ka wait karein.
+              </p>
+            ) : facebookInsights.postsError ? (
+              <div className="rounded-lg bg-red-50 p-4 text-sm text-red-700">
+                <p className="font-semibold">Posts load nahi ho sake</p>
+                <p className="mt-1">{facebookInsights.postsError}</p>
+              </div>
+            ) : !facebookInsights.recentPosts?.length ? (
+              <div className="rounded-lg bg-gray-50 p-5 text-sm text-gray-600">
+                Is date range mein koi Facebook post nahi mili.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {facebookInsights.recentPosts.map((post: {
+                  id: string;
+                  created_time?: string;
+                  shares?: { count?: number };
+                  reactions?: { summary?: { total_count?: number } };
+                  comments?: { summary?: { total_count?: number } };
+                  message?: string;
+                  permalink_url?: string;
+                }) => (
+                  <div
+                    key={post.id}
+                    className="rounded-xl border border-gray-100 p-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="whitespace-pre-wrap break-words text-sm font-semibold text-gray-900">
+                          {post.message?.trim() || "No text in this post"}
+                        </p>
+
+                        <p className="mt-1 text-xs text-gray-500">
+                          {post.created_time
+                            ? new Date(post.created_time).toLocaleString()
+                            : "Publish date unavailable"}
+                        </p>
+                      </div>
+
+                      <a
+                        href={post.permalink_url || `https://www.facebook.com/${post.id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-sm font-medium text-blue-600 hover:underline"
+                      >
+                        View post ↗
+                      </a>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap gap-4 text-sm text-gray-600">
+                      <span>
+                        👍 Likes: {post.reactions?.summary?.total_count ?? 0}
+                      </span>
+
+                      <span>
+                        💬 Comments: {post.comments?.summary?.total_count ?? 0}
+                      </span>
+
+                      {typeof post.shares?.count === "number" && (
+                        <span>
+                          ↗ Shares: {post.shares.count}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {facebookInsights?.postMetrics && (
+              <div className="mt-6 border-t border-gray-200 pt-5">
+                <h3 className="mb-3 font-semibold text-gray-900">
+                  Engagement totals
                 </h3>
 
-                <p className="text-gray-500 mt-2">
-                  Scheduled for
-                </p>
-
-                <p className="text-lg font-medium mt-1">
-
-                  {data.nextScheduled.scheduled_for
-                    ? new Date(
-                      data.nextScheduled.scheduled_for
-                    ).toLocaleString(
-                      "en-IN",
-                      {
-                        timeZone:
-                          "Asia/Kolkata",
-                        dateStyle:
-                          "full",
-                        timeStyle:
-                          "short",
-                      }
-                    )
-                    : "No schedule time"}
-
-                </p>
-
-                <p className="text-xs text-gray-400 mt-1">
-                  India Standard Time
-                </p>
-
-              </div>
-
-
-              {/* Actions */}
-
-              <div className="flex flex-col sm:flex-row lg:flex-col gap-2">
-
-                <Link
-                  href={`/content-library/${data.nextScheduled.id}`}
-                  className="bg-black text-white px-4 py-2.5 rounded-lg text-sm font-medium text-center hover:bg-gray-800 transition"
-                >
-                  Manage Reel
-                </Link>
-
-                <Link
-                  href="/calendar"
-                  className="border px-4 py-2.5 rounded-lg text-sm font-medium text-center hover:bg-gray-50 transition"
-                >
-                  View Calendar
-                </Link>
-
-              </div>
-
-            </div>
-
-          </div>
-
-        ) : (
-
-          <div className="mt-4 border rounded-xl p-8 text-center">
-
-            <div className="text-4xl">
-              📅
-            </div>
-
-            <h3 className="font-semibold mt-3">
-              No upcoming reels
-            </h3>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Schedule your next reel to see it here.
-            </p>
-
-            <Link
-              href="/content-library"
-              className="inline-block mt-4 bg-black text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-800"
-            >
-              Go to Content Library
-            </Link>
-
-          </div>
-
-        )}
-
-      </div>
-
-      {/* -------------------------------- */}
-      {/* QUICK ACTIONS */}
-      {/* -------------------------------- */}
-
-      <div className="bg-white border rounded-xl p-5">
-
-        <h2 className="text-lg font-semibold">
-          Quick Actions
-        </h2>
-
-        <p className="text-sm text-gray-500 mt-1">
-          Jump directly to the tools you
-          use most.
-        </p>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
-
-          <button
-            type="button"
-            onClick={() =>
-              setIsUploadOpen(true)
-            }
-            className="mt-3 bg-black text-white px-4 py-2 rounded-lg text-sm"
-          >
-            + Upload First Reel
-          </button>
-
-          <Link
-            href="/ai-studio"
-            className="border rounded-lg p-4 hover:bg-gray-50 transition"
-          >
-            <p className="font-semibold">
-              🤖 AI Studio
-            </p>
-
-            <p className="text-sm text-gray-500 mt-1">
-              View AI content
-            </p>
-          </Link>
-
-          <Link
-            href="/calendar"
-            className="border rounded-lg p-4 hover:bg-gray-50 transition"
-          >
-            <p className="font-semibold">
-              📅 Calendar
-            </p>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Manage schedule
-            </p>
-          </Link>
-
-          <Link
-            href="/analytics"
-            className="border rounded-lg p-4 hover:bg-gray-50 transition"
-          >
-            <p className="font-semibold">
-              📊 Analytics
-            </p>
-
-            <p className="text-sm text-gray-500 mt-1">
-              View performance
-            </p>
-          </Link>
-
-        </div>
-
-      </div>
-
-      {/* -------------------------------- */}
-      {/* AI INTELLIGENCE */}
-      {/* -------------------------------- */}
-
-      <div className="bg-white border rounded-xl p-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-semibold">
-              AI Intelligence
-            </h2>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Overview of your AI-powered content analysis.
-            </p>
-          </div>
-
-          <Link
-            href="/ai-studio"
-            className="text-sm font-medium hover:underline"
-          >
-            Open AI Studio →
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-4">
-          {/* Total Content */}
-          <div className="border rounded-lg p-4">
-            <p className="text-sm text-gray-500">
-              Total Content
-            </p>
-
-            <p className="text-2xl font-bold mt-1">
-              {data.total}
-            </p>
-
-            <p className="text-xs text-gray-500 mt-1">
-              All content
-            </p>
-          </div>
-
-          {/* AI Ready */}
-          <div className="border rounded-lg p-4">
-            <p className="text-sm text-gray-500">
-              AI Ready
-            </p>
-
-            <p className="text-2xl font-bold mt-1">
-              {data.aiReady}
-            </p>
-
-            <p className="text-xs text-green-600 mt-1">
-              Analysis available
-            </p>
-          </div>
-
-          {/* AI Coverage */}
-          <div className="border rounded-lg p-4">
-            <p className="text-sm text-gray-500">
-              AI Coverage
-            </p>
-
-            <p className="text-2xl font-bold mt-1">
-              {data.total > 0
-                ? Math.round(
-                  (data.aiReady / data.total) * 100
-                )
-                : 0}
-              %
-            </p>
-
-            <p className="text-xs text-gray-500 mt-1">
-              Content analyzed
-            </p>
-          </div>
-
-          {/* AI Pending */}
-          <div className="border rounded-lg p-4">
-            <p className="text-sm text-gray-500">
-              AI Pending
-            </p>
-
-            <p className="text-2xl font-bold mt-1">
-              {data.aiPending}
-            </p>
-
-            <p className="text-xs text-gray-500 mt-1">
-              Awaiting analysis
-            </p>
-          </div>
-        </div>
-
-        {/* AI Insights */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-4">
-          {/* Top Category */}
-          <div className="border rounded-lg p-4">
-            <p className="text-sm text-gray-500">
-              Top Category
-            </p>
-
-            <p className="text-lg font-semibold mt-1 truncate">
-              {data.topCategory || "—"}
-            </p>
-
-            <p className="text-xs text-gray-500 mt-1">
-              Most analyzed content type
-            </p>
-          </div>
-
-          {/* Top Tone */}
-          <div className="border rounded-lg p-4">
-            <p className="text-sm text-gray-500">
-              Top Tone
-            </p>
-
-            <p className="text-lg font-semibold mt-1 truncate">
-              {data.topTone || "—"}
-            </p>
-
-            <p className="text-xs text-gray-500 mt-1">
-              Most common content tone
-            </p>
-          </div>
-
-          {/* Average Confidence */}
-          <div className="border rounded-lg p-4">
-            <p className="text-sm text-gray-500">
-              Avg. AI Confidence
-            </p>
-
-            <p className="text-2xl font-bold mt-1">
-              {data.averageConfidence}%
-            </p>
-
-            <p className="text-xs text-gray-500 mt-1">
-              Across analyzed content
-            </p>
-          </div>
-        </div>
-
-        {/* AI Insight Summary */}
-        <div className="mt-4 rounded-lg border bg-gray-50 p-4">
-          <div className="flex items-start gap-3">
-            <div className="text-xl">
-              🧠
-            </div>
-
-            <div>
-              <p className="text-sm font-medium">
-                AI Insight
-              </p>
-
-              {data.aiReady > 0 ? (
-                <p className="text-sm text-gray-600 mt-1">
-                  Most analyzed content is{" "}
-                  <span className="font-medium text-gray-900">
-                    {data.topCategory || "General"}
-                  </span>{" "}
-                  with a dominant{" "}
-                  <span className="font-medium text-gray-900">
-                    {data.topTone || "Neutral"}
-                  </span>{" "}
-                  tone and an average AI confidence of{" "}
-                  <span className="font-medium text-gray-900">
-                    {data.averageConfidence}%
-                  </span>.
-                </p>
-              ) : (
-                <p className="text-sm text-gray-600 mt-1">
-                  No AI analysis is available yet. Analyze your
-                  content to generate intelligence insights.
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* AI Status */}
-        <div className="mt-4 rounded-lg border bg-gray-50 p-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium">
-                AI Analysis Status
-              </p>
-
-              <p className="text-xs text-gray-500 mt-1">
-                Real video analysis using your local AI pipeline.
-              </p>
-            </div>
-
-            <span
-              className={`text-xs font-semibold px-2.5 py-1 rounded-full ${data.aiReady > 0
-                ? "bg-green-100 text-green-700"
-                : "bg-gray-100 text-gray-500"
-                }`}
-            >
-              {data.aiReady > 0
-                ? "AI Active"
-                : "No Analysis Yet"}
-            </span>
-          </div>
-        </div>
-      </div>
-
-
-      {/* -------------------------------- */}
-      {/* ACTION NEEDED */}
-      {/* -------------------------------- */}
-
-      <div className="bg-white border rounded-xl p-5">
-
-        <div className="flex items-center justify-between">
-
-          <div>
-            <div className="flex items-center gap-2">
-
-              <h2 className="text-lg font-semibold">
-                Action Needed
-              </h2>
-
-              {data.actionNeeded.length > 0 && (
-                <span className="text-xs px-2.5 py-1 rounded-full bg-gray-100 text-gray-700">
-                  {data.actionNeeded.length}
-                </span>
-              )}
-
-            </div>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Content that needs your attention.
-            </p>
-          </div>
-
-          <Link
-            href="/content-library"
-            className="text-sm font-medium hover:underline"
-          >
-            Content Library →
-          </Link>
-
-        </div>
-
-        {data.retryablePublications.length > 0 && (
-          <div className="mb-5 space-y-3">
-            <h3 className="text-sm font-semibold text-red-700">
-              Failed Instagram Publications
-            </h3>
-
-            {data.retryablePublications.map((publication) => (
-              <div
-                key={publication.id}
-                className="border border-red-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-              >
-                <div className="min-w-0">
-                  <p className="font-medium truncate">
-                    {publication.title}
-                  </p>
-
-                  <p className="text-sm text-gray-500 mt-1">
-                    Failed · {publication.attempt_count} attempt(s)
-                  </p>
-
-                  {publication.error_message && (
-                    <p className="text-xs text-red-600 mt-1">
-                      {publication.error_message}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl bg-gray-50 p-3">
+                    <p className="text-xs text-gray-500">Posts</p>
+                    <p className="mt-1 text-xl font-bold text-gray-900">
+                      {facebookInsights.postMetrics.postsCount}
                     </p>
-                  )}
+                  </div>
+
+                  <div className="rounded-xl bg-gray-50 p-3">
+                    <p className="text-xs text-gray-500">Likes</p>
+                    <p className="mt-1 text-xl font-bold text-gray-900">
+                      {facebookInsights.postMetrics.likes}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-gray-50 p-3">
+                    <p className="text-xs text-gray-500">Comments</p>
+                    <p className="mt-1 text-xl font-bold text-gray-900">
+                      {facebookInsights.postMetrics.comments}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-gray-50 p-3">
+                    <p className="text-xs text-gray-500">Shares</p>
+                    <p className="mt-1 text-xl font-bold text-gray-900">
+                      {facebookInsights.postMetrics.sharesAvailable
+                        ? facebookInsights.postMetrics.shares
+                        : "—"}
+                    </p>
+                  </div>
                 </div>
 
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={
-                    publication.previewOnly === true ||
-                    retryingContentId !== null
-                  }
-                  loading={
-                    retryingContentId === publication.content_id
-                  }
-                  onClick={() =>
-                    handleInstagramRetry(publication.content_id)
-                  }
-                >
-                  {publication.previewOnly
-                    ? "Retry Preview (Disabled)"
-                    : "Retry Instagram"}
-                </Button>
+                <p className="mt-3 text-xs text-gray-400">
+                  Saves are not currently available through this API response.
+                </p>
               </div>
-            ))}
+            )}
           </div>
-        )}
 
-        {retryMessage && (
-          <p className="text-sm text-gray-600 mb-3">
-            {retryMessage}
+
+
+        </>
+
+      )}
+
+      {/* ------------------------------  Pintrest CONNECT EDASHBOARD ---------------------------------------------- */}
+
+
+      {activePlatform === "Pinterest" && (
+        <div className="rounded-xl bg-red-50 p-4">
+          <p className="font-semibold text-red-900">Pinterest</p>
+          <p className="mt-1 text-sm text-red-800">
+            API access approval is pending. Connection will be enabled after approval.
           </p>
-        )}
-
-        <div className="mt-4 space-y-3">
-
-          {data.actionNeeded.length === 0 ? (
-
-            <div className="border rounded-lg p-6 text-center">
-
-              <div className="text-3xl">
-                ✅
-              </div>
-
-              <p className="font-medium mt-2">
-                Everything is up to date
-              </p>
-
-              <p className="text-sm text-gray-500 mt-1">
-                No content currently needs action.
-              </p>
-
-            </div>
-
-          ) : (
-
-            data.actionNeeded.map(
-              (item) => (
-
-                <div
-                  key={item.id}
-                  className="border rounded-lg p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                >
-
-                  <div className="min-w-0">
-
-                    <p className="font-medium truncate">
-                      {item.title}
-                    </p>
-
-                    <p className="text-sm text-gray-500 mt-1">
-                      {item.status === "uploaded"
-                        ? "AI analysis / content preparation needed"
-                        : "Ready to be scheduled"}
-                    </p>
-
-                  </div>
-
-                  <Link
-                    href={`/content-library/${item.id}`}
-                    className="bg-black text-white text-sm px-4 py-2 rounded-lg hover:bg-gray-800 text-center"
-                  >
-                    {item.status === "uploaded"
-                      ? "Analyze"
-                      : "Schedule"}
-                  </Link>
-
-                </div>
-
-              )
-            )
-
-          )}
-
+          <p className="mt-2 text-sm font-medium text-gray-500">
+            {platformConfig.syncLabel} will be available after connection setup.
+          </p>
         </div>
+      )}
 
-      </div>
+      {/* ------------------------------  Snapchat CONNECT EDASHBOARD ---------------------------------------------- */}
 
-
-      {/* -------------------------------- */}
-      {/* PUBLISHING ACTIVITY */}
-      {/* -------------------------------- */}
-
-      <div className="bg-white border rounded-xl p-5">
-
-        <div className="flex items-center justify-between">
-
-          <div>
-            <h2 className="text-lg font-semibold">
-              Publishing Activity
-            </h2>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Recently published content.
-            </p>
-          </div>
-
-          <Link
-            href="/analytics"
-            className="text-sm font-medium hover:underline"
-          >
-            View Analytics →
-          </Link>
-
+      {activePlatform === "Snapchat" && (
+        <div className="rounded-xl bg-yellow-50 p-4">
+          <p className="font-semibold text-yellow-900">Snapchat</p>
+          <p className="mt-1 text-sm text-yellow-800">
+            Snapchat API connection setup is pending.
+          </p>
+          <p className="mt-2 text-sm font-medium text-gray-500">
+            {platformConfig.syncLabel} will be available after connection setup.
+          </p>
         </div>
-
-        <div className="mt-4 space-y-3">
-
-          {data.publishingActivity.length === 0 ? (
-
-            <div className="border rounded-lg p-6 text-center">
-
-              <p className="text-gray-500">
-                No content has been published yet.
-              </p>
-
-            </div>
-
-          ) : (
-
-            data.publishingActivity.map(
-              (item) => (
-
-                <div
-                  key={item.id}
-                  className="border rounded-lg p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                >
-
-                  <div className="min-w-0">
-
-                    <p className="font-medium truncate">
-                      {item.title}
-                    </p>
-
-                    <p className="text-sm text-gray-500 mt-1">
-                      Published{" "}
-                      {item.published_at
-                        ? new Date(
-                          item.published_at
-                        ).toLocaleString(
-                          "en-IN",
-                          {
-                            timeZone:
-                              "Asia/Kolkata",
-                            dateStyle:
-                              "medium",
-                            timeStyle:
-                              "short",
-                          }
-                        )
-                        : ""}
-                    </p>
-
-                  </div>
-
-                  <span className="text-xs px-3 py-1 rounded-full bg-green-100 text-green-700">
-                    Published
-                  </span>
-
-                </div>
-
-              )
-            )
-
-          )}
-
-        </div>
-
-      </div>
-
-      {/* -------------------------------- */}
-      {/* UPCOMING SCHEDULE */}
-      {/* -------------------------------- */}
-
-      <div className="bg-white border rounded-xl p-5">
-
-        <div className="flex items-center justify-between">
-
-          <div>
-            <h2 className="text-lg font-semibold">
-              Upcoming Schedule
-            </h2>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Your next scheduled reels.
-            </p>
-          </div>
-
-          <Link
-            href="/calendar"
-            className="text-sm font-medium hover:underline"
-          >
-            View Calendar →
-          </Link>
-
-        </div>
-
-        <div className="mt-4 space-y-3">
-
-          {data.upcoming.length === 0 ? (
-
-            <div className="border rounded-lg p-6 text-center">
-              <p className="text-gray-500">
-                No upcoming scheduled reels.
-              </p>
-
-              <Link
-                href="/content-library"
-                className="inline-block mt-3 text-sm font-medium"
-              >
-                Go to Content Library →
-              </Link>
-            </div>
-
-          ) : (
-
-            data.upcoming.map(
-              (item) => (
-
-                <div
-                  key={item.id}
-                  className="border rounded-lg p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                >
-
-                  <div>
-                    <p className="font-medium">
-                      {item.title}
-                    </p>
-
-                    <p className="text-sm text-gray-500 mt-1">
-                      {item.scheduled_for
-                        ? new Date(
-                          item.scheduled_for
-                        ).toLocaleString(
-                          "en-IN",
-                          {
-                            timeZone:
-                              "Asia/Kolkata",
-                            dateStyle:
-                              "medium",
-                            timeStyle:
-                              "short",
-                          }
-                        )
-                        : "No date"}
-                    </p>
-                  </div>
-
-                  <Link
-                    href={`/content-library/${item.id}`}
-                    className="text-sm border px-3 py-2 rounded-lg hover:bg-gray-50 text-center"
-                  >
-                    Manage
-                  </Link>
-
-                </div>
-
-              )
-            )
-
-          )}
-
-        </div>
-
-      </div>
-
-      {/* -------------------------------- */}
-      {/* RECENT CONTENT */}
-      {/* -------------------------------- */}
-
-      <div className="bg-white border rounded-xl p-5">
-
-        <div className="flex items-center justify-between">
-
-          <div>
-            <h2 className="text-lg font-semibold">
-              Recent Content
-            </h2>
-
-            <p className="text-sm text-gray-500 mt-1">
-              Latest activity in your library.
-            </p>
-          </div>
-
-          <Link
-            href="/content-library"
-            className="text-sm font-medium hover:underline"
-          >
-            View All →
-          </Link>
-
-        </div>
-
-        <div className="mt-4 space-y-3">
-
-          {data.recent.length === 0 ? (
-
-            <div className="border rounded-lg p-6 text-center">
-              <p className="text-gray-500">
-                No content yet.
-              </p>
-
-              <div className="mt-3">
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() =>
-                    setIsUploadOpen(true)
-                  }
-                >
-                  + Upload First Reel
-                </Button>
-              </div>
-            </div>
-
-          ) : (
-
-            data.recent.map(
-              (item) => (
-
-                <div
-                  key={item.id}
-                  className="border rounded-lg p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"
-                >
-
-                  <div className="min-w-0">
-
-                    <p className="font-medium truncate">
-                      {item.title}
-                    </p>
-
-                    <p className="text-xs text-gray-500 mt-1">
-                      {item.created_at
-                        ? new Date(
-                          item.created_at
-                        ).toLocaleString(
-                          "en-IN",
-                          {
-                            timeZone:
-                              "Asia/Kolkata",
-                            dateStyle:
-                              "medium",
-                            timeStyle:
-                              "short",
-                          }
-                        )
-                        : ""}
-                    </p>
-
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-
-                    <span
-                      className={`text-xs px-3 py-1 rounded-full ${getStatusClass(
-                        item.status
-                      )}`}
-                    >
-                      {getStatusLabel(
-                        item.status
-                      )}
-                    </span>
-
-                    {item.status ===
-                      "uploaded" && (
-                        <Link
-                          href={`/content-library/${item.id}`}
-                          className="text-sm border px-3 py-2 rounded-lg hover:bg-gray-50"
-                        >
-                          Analyze
-                        </Link>
-                      )}
-
-                    {item.status ===
-                      "ready" && (
-                        <Link
-                          href={`/content-library/${item.id}`}
-                          className="text-sm border px-3 py-2 rounded-lg hover:bg-gray-50"
-                        >
-                          Schedule
-                        </Link>
-                      )}
-
-                    {item.status ===
-                      "scheduled" && (
-                        <Link
-                          href="/calendar"
-                          className="text-sm border px-3 py-2 rounded-lg hover:bg-gray-50"
-                        >
-                          View Schedule
-                        </Link>
-                      )}
-
-                    {item.status ===
-                      "published" && (
-                        <Link
-                          href={`/content-library/${item.id}`}
-                          className="text-sm border px-3 py-2 rounded-lg hover:bg-gray-50"
-                        >
-                          View Published
-                        </Link>
-                      )}
-
-                    <Link
-                      href={`/content-library/${item.id}`}
-                      className="text-sm bg-black text-white px-3 py-2 rounded-lg hover:bg-gray-800"
-                    >
-                      Manage
-                    </Link>
-
-                  </div>
-
-                </div>
-
-              )
-            )
-
-          )}
-
-        </div>
-
-      </div>
-
-      {/* -------------------------------- */}
-      {/* UPLOAD MODAL */}
-      {/* -------------------------------- */}
-
-      <UploadModal
-        open={isUploadOpen}
-        onClose={() =>
-          setIsUploadOpen(false)
+      )}
+
+
+      <DashboardOverview
+        data={data}
+        isUploadOpen={isUploadOpen}
+        setIsUploadOpen={setIsUploadOpen}
+        handleUpload={handleUpload}
+        retryingContentId={retryingContentId}
+        retryMessage={retryMessage}
+        onRetryPublication={handleInstagramRetry}
+        getStatusClass={getStatusClass}
+        getStatusLabel={getStatusLabel}
+        uploadModal={
+          <UploadModal
+            open={isUploadOpen}
+            onClose={() => setIsUploadOpen(false)}
+            onUpload={handleUpload}
+          />
         }
-        onUpload={handleUpload}
       />
 
     </div>

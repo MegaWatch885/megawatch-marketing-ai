@@ -118,7 +118,15 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
 
     const requestedDays = searchParams.get("days");
-    const days = requestedDays === "30" ? 30 : 7;
+    const allTime = searchParams.get("all") === "true";
+
+    const days: 7 | 30 | 0 = allTime
+      ? 0
+      : requestedDays === "30"
+        ? 30
+        : 7;
+
+    const rangeDays = allTime ? 730 : days;
 
     // Explicit refresh bypasses the saved cache.
     const forceRefresh = searchParams.get("refresh") === "1";
@@ -164,7 +172,7 @@ export async function GET(request: Request) {
     const until = new Date();
     const since = new Date();
 
-    since.setUTCDate(since.getUTCDate() - (days - 1));
+    since.setUTCDate(since.getUTCDate() - (rangeDays - 1));
 
     const formatDate = (date: Date) =>
       date.toISOString().slice(0, 10);
@@ -210,7 +218,7 @@ export async function GET(request: Request) {
       results[metric] = result.data ?? [];
     }
 
-    // Fetch recent Page posts and engagement counts.
+    // Fetch Facebook Page posts with pagination.
     const postsUrl = new URL(
       `https://graph.facebook.com/${GRAPH_VERSION}/${connection.page_id}/posts`
     );
@@ -232,17 +240,6 @@ export async function GET(request: Request) {
 
     postsUrl.searchParams.set("limit", "100");
 
-    const postsResponse = await fetch(postsUrl, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${connection.access_token}`,
-      },
-      cache: "no-store",
-    });
-
-    const postsResult =
-      (await postsResponse.json().catch(() => ({}))) as GraphPostsResponse;
-
     let recentPosts: FacebookPost[] = [];
 
     const postMetrics = {
@@ -257,31 +254,83 @@ export async function GET(request: Request) {
 
     let postsError: string | null = null;
 
-    if (!postsResponse.ok || postsResult.error) {
-      postsError =
-        postsResult.error?.message ??
-        `Meta posts request failed (${postsResponse.status}).`;
-    } else {
-      const posts = postsResult.data ?? [];
+    let nextPostsUrl: string | null = postsUrl.toString();
+    let pageCount = 0;
 
-      recentPosts = posts;
+    // Safety limit: maximum 50 pages (up to 5,000 posts).
+    const MAX_POST_PAGES = 50;
 
-      postMetrics.postsCount = posts.length;
+    while (nextPostsUrl && pageCount < MAX_POST_PAGES) {
+      let currentUrl: URL;
 
-      for (const post of posts) {
-        postMetrics.likes +=
-          post.reactions?.summary?.total_count ?? 0;
+      try {
+        currentUrl = new URL(nextPostsUrl);
+      } catch {
+        postsError = "Invalid Facebook pagination URL.";
+        break;
+      }
 
-        postMetrics.comments +=
-          post.comments?.summary?.total_count ?? 0;
+      // Only follow official Facebook Graph API pagination URLs.
+      if (
+        currentUrl.protocol !== "https:" ||
+        currentUrl.hostname !== "graph.facebook.com" ||
+        currentUrl.port !== ""
+      ) {
+        postsError = "Unexpected Facebook pagination URL.";
+        break;
+      }
 
-        if (typeof post.shares?.count === "number") {
-          postMetrics.shares += post.shares.count;
-        } else {
-          postMetrics.sharesAvailable = false;
-        }
+      const postsResponse = await fetch(currentUrl, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${connection.access_token}`,
+        },
+        cache: "no-store",
+      });
+
+      const postsResult =
+        (await postsResponse.json().catch(() => ({}))) as GraphPostsResponse;
+
+      if (!postsResponse.ok || postsResult.error) {
+        postsError =
+          postsResult.error?.message ??
+          `Meta posts request failed (${postsResponse.status}).`;
+        break;
+      }
+
+      const pagePosts = postsResult.data ?? [];
+
+      recentPosts.push(...pagePosts);
+
+      nextPostsUrl = postsResult.paging?.next ?? null;
+
+      pageCount++;
+    }
+
+    // Calculate engagement totals from all fetched posts.
+    postMetrics.postsCount = recentPosts.length;
+
+    for (const post of recentPosts) {
+      postMetrics.likes +=
+        post.reactions?.summary?.total_count ?? 0;
+
+      postMetrics.comments +=
+        post.comments?.summary?.total_count ?? 0;
+
+      if (typeof post.shares?.count === "number") {
+        postMetrics.shares += post.shares.count;
+      } else {
+        postMetrics.sharesAvailable = false;
       }
     }
+
+    // Report if pagination reached the safety limit.
+    if (nextPostsUrl && !postsError) {
+      postsError =
+        `Facebook post pagination reached the ${MAX_POST_PAGES}-page safety limit. ` +
+        "Some older posts may not be included.";
+    }
+
 
     const successfulMetrics = Object.keys(results).length;
 
