@@ -13,16 +13,6 @@ export type AIAnalysisResult = {
   confidence: number;
 };
 
-export interface AIProvider
-  extends ReelIdeaProvider, FacebookPostIdeaProvider {
-  analyzeContent(input: {
-    title: string;
-    description?: string | null;
-    manualText?: string;
-  }): Promise<AIAnalysisResult>;
-}
-
-
 export type ReelIdea = {
   sourceTitle: string;
   title: string;
@@ -41,7 +31,6 @@ export interface ReelIdeaProvider {
   }): Promise<ReelIdea[]>;
 }
 
-
 export type FacebookPostIdeaInput = {
   topPerformingPosts: Array<{
     title: string;
@@ -59,28 +48,11 @@ export interface FacebookPostIdeaProvider {
   ): Promise<ReelIdea[]>;
 }
 
-
-export type RepurposePlatform =
-  | "instagram_reels"
-  | "youtube_shorts";
-
-export type RepurposedContent = {
-  contentId: string;
-  platform: RepurposePlatform;
-  title: string;
-  hook: string;
-  caption: string;
-  hashtags: string;
-  cta: string;
-  reason: string;
-};
-
-export interface ContentRepurposingProvider {
-  repurposeContent(input: {
-    contentId: string;
+export interface AIProvider
+  extends ReelIdeaProvider, FacebookPostIdeaProvider {
+  analyzeContent(input: {
     title: string;
     description?: string | null;
-    platform: RepurposePlatform;
-  }): Promise<RepurposedContent>;
+    manualText?: string;
+  }): Promise<AIAnalysisResult>;
 }
-

@@ -2,14 +2,7 @@ import {
   AIAnalysisResult,
   AIProvider,
   ReelIdea,
-  ReelIdeaProvider,
   FacebookPostIdeaInput,
-} from "./provider";
-
-import type {
-  RepurposePlatform,
-  RepurposedContent,
-  ContentRepurposingProvider,
 } from "./provider";
 
 
@@ -315,12 +308,139 @@ function validateResult(
 
 
 // ======================================================
-// OLLAMA PROVIDER
+// OPENROUTER API HELPER
 // ======================================================
 
-export class OllamaAIProvider
-  implements AIProvider, ReelIdeaProvider, ContentRepurposingProvider {
+async function requestOpenRouterJSON(
+  prompt: string,
+  temperature = 0.2
+): Promise<Record<string, unknown>> {
+  const apiKey = process.env.OPENROUTER_API_KEY;
 
+  if (!apiKey) {
+    throw new Error(
+      "OPENROUTER_API_KEY is not configured."
+    );
+  }
+
+  const response = await fetch(
+    "https://openrouter.ai/api/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer":
+          process.env.NEXT_PUBLIC_APP_URL ||
+          "http://localhost:3000",
+        "X-Title": "MegaWatch",
+      },
+      body: JSON.stringify({
+        model:
+          process.env.OPENROUTER_MODEL ||
+          "nvidia/nemotron-3.5-super-vl:free",
+        messages: [
+          {
+            role: "user",
+            content: prompt,
+          },
+        ],
+        response_format: {
+          type: "json_object",
+        },
+        temperature,
+        max_tokens: 8192,
+      }),
+      signal: AbortSignal.timeout(120000),
+    }
+  );
+
+  if (!response.ok) {
+    const errorText = await response.text();
+
+    throw new Error(
+      `OpenRouter request failed (${response.status}): ${errorText.slice(0, 1000)}`
+    );
+  }
+
+  const data: unknown = await response.json();
+
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !("choices" in data) ||
+    !Array.isArray(data.choices) ||
+    !data.choices[0] ||
+    typeof data.choices[0] !== "object" ||
+    !("message" in data.choices[0]) ||
+    !data.choices[0].message ||
+    typeof data.choices[0].message !== "object" ||
+    !("content" in data.choices[0].message)
+  ) {
+    throw new Error(
+      "OpenRouter returned an invalid response structure."
+    );
+  }
+
+  const content = data.choices[0].message.content;
+
+  let jsonText: string;
+
+  if (typeof content === "string") {
+    jsonText = content;
+  } else if (Array.isArray(content)) {
+    jsonText = content
+      .filter(
+        (part): part is { type: string; text: string } =>
+          !!part &&
+          typeof part === "object" &&
+          "type" in part &&
+          part.type === "text" &&
+          "text" in part &&
+          typeof part.text === "string"
+      )
+      .map((part) => part.text)
+      .join("\n");
+  } else {
+    throw new Error(
+      "OpenRouter returned empty or unsupported message content."
+    );
+  }
+
+  if (!jsonText.trim()) {
+    throw new Error(
+      "OpenRouter returned an empty response."
+    );
+  }
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error(
+      "OpenRouter returned invalid JSON."
+    );
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed)
+  ) {
+    throw new Error(
+      "OpenRouter response must be a JSON object."
+    );
+  }
+
+  return parsed as Record<string, unknown>;
+}
+
+
+// ======================================================
+// OPENROUTER PROVIDER
+// ======================================================
+export class OpenRouterAIProvider implements AIProvider {
 
 
   // ====================================================
@@ -333,19 +453,8 @@ export class OllamaAIProvider
     topPerformingCategories: string[];
     topPerformingTitles: string[];
   }): Promise<ReelIdea[]> {
-    const response = await fetch(
-      "http://localhost:11434/api/generate",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "llama3.2:1b",
-          format: "json",
-          stream: false,
 
-          prompt: `
+    const prompt = `
     You are a careful social-media content strategist.
 
     Use ONLY the topics and categories supplied below.
@@ -354,87 +463,51 @@ export class OllamaAIProvider
     behind-the-scenes production, fan reactions, popularity,
     or audience demand.
 
-
     TOP PERFORMING REEL TITLES:
-                ${input.topPerformingTitles.join(", ")}
+    ${input.topPerformingTitles.join(", ")}
 
     TOP PERFORMING TOPICS:
-              ${input.topPerformingTopics.join(", ")}
+    ${input.topPerformingTopics.join(", ")}
 
     TOP PERFORMING CATEGORIES:
-              ${input.topPerformingCategories.join(", ")}
-              
-
+    ${input.topPerformingCategories.join(", ")}
 
     Generate exactly 3 distinct, practical Reel ideas.
 
     STRICT RULES:
-    1. Use the supplied Reel titles as content references, not as proof
-      of any specific plot, character, scene, or event.
-    2. Never invent movie plot details, character descriptions,
-      actors, dialogue, or scene events.
-    3. If a title matches a known movie, do not rely on memory to
-      describe its plot. Use a title-based idea that avoids
-      unverified details.
-    4. Keep each idea clearly connected to one supplied title.
-    5. Avoid generic ideas unrelated to the supplied titles.
+    1. Use supplied Reel titles as references, not proof of plot,
+       characters, scenes, or events.
+    2. Never invent plot details, actors, dialogue, or scenes.
+    3. Do not rely on memory to describe a movie's plot.
+    4. Keep each idea connected to one supplied title.
+    5. Avoid generic unrelated ideas.
     6. Do not use placeholders or unsupported claims.
-    7. Hooks and captions must not state unverified movie facts.
-    8. Use relevant, concise hashtags and a natural CTA.
-    9. The reason must explain why the idea is worth testing,
-      without claiming audience demand or guaranteed performance.
-    10. Return exactly 3 distinct ideas in the required JSON format.
-
-
+    7. Hooks and captions must not state unverified facts.
+    8. Use relevant hashtags and a natural CTA.
+    9. Explain the testable creative angle without claiming demand.
+    10. Return exactly 3 distinct ideas.
 
     TITLE MATCHING RULES:
-    - Treat each supplied Reel title as a separate content item.
-    - Never transfer a plot, character, setting, or event from one
-      title to another.
-    - For example, never combine details from "Migration" with
-      "Yodha" just because both titles appear in the input.
-    - If a title alone does not establish a verified scene or plot,
-      generate an idea about how to present or discuss that title,
-      without inventing story details.
-    - Keep every generated idea clearly tied to its own source title.
-    - Do not claim the generated idea describes the uploaded video
-      unless that information is explicitly provided.
-
-
+    - Treat each supplied title as a separate content item.
+    - Never transfer details between titles.
+    - If plot details are unavailable, use a title-based discussion idea.
+    - Do not claim an idea describes uploaded footage unless confirmed.
 
     SOURCE ISOLATION:
-    - Generate each idea for exactly ONE supplied Reel title.
-    - Every idea must include a "sourceTitle" field matching one
-      supplied title exactly.
-    - Never combine characters, locations, plots, or hashtags from
-      different titles.
+    - Generate each idea for exactly ONE supplied title.
+    - sourceTitle must match one supplied title.
+    - Never combine characters, plots, locations, or hashtags.
+    - Do not suggest behind-the-scenes footage unless confirmed.
     - Do not invent scene descriptions or character names.
-    - Do not suggest "behind the scenes" unless the supplied data
-      confirms that behind-the-scenes footage exists.
-    - When plot details are unavailable, use a title-based discussion
-      idea rather than describing a scene.
-    - If you cannot create a grounded idea, use a general discussion
-      format about the source title.
-    - Never claim that an idea describes the uploaded footage unless
-      that fact is supplied.
 
+    FACTUAL ACCURACY:
+    - Verify every field against supplied input.
+    - Never invent genre, plot, setting, events, or real-life inspiration.
+    - Use hashtags based only on supplied title, topics, and categories.
+    - Use a neutral CTA such as "Follow for more" when needed.
+    - Remove details that cannot be verified.
 
-      FACTUAL ACCURACY CHECK — MANDATORY:
-
-  Before returning an idea, verify every field against the supplied input.
-
-  * The input contains content-performance patterns, not verified movie descriptions.
-  * Never invent or assume a movie's plot, genre, characters, setting, events, or real-life inspiration.
-  * Do not call an idea a documentary, true story, behind-the-scenes feature, or interview unless the input explicitly confirms it.
-  * Do not introduce themes such as community identity, small-town life, friendship, courage, or sacrifice unless the supplied input supports them.
-  * Keep the idea focused on discussing, presenting, or editing the supplied title when plot information is unavailable.
-  * Use hashtags based only on the supplied title and explicitly supplied topics or categories.
-  * Use a neutral, generic CTA such as "Follow for more" when a specific action is unsupported.
-  * The reason must describe the idea's testable creative angle, not invent audience interest or expected results.
-  * If a detail cannot be verified from the input, remove it rather than guessing.
-
-
-    Return ONLY valid JSON in this exact structure:
+    Return ONLY valid JSON:
     {
       "ideas": [
         {
@@ -448,40 +521,11 @@ export class OllamaAIProvider
         }
       ]
     }
-    `,
-        }),
-      }
-    );
+    `;
 
-    console.log("Ollama Reel ideas: request sent");
+    const parsed = await requestOpenRouterJSON(prompt, 0.3);
 
-    console.log("Ollama Reel ideas: response status", response.status);
-
-
-
-    if (!response.ok) {
-      throw new Error(
-        `Ollama Reel ideas failed: ${response.status}`
-      );
-    }
-
-
-
-    const data: unknown = await response.json();
-
-    console.log("Ollama Reel ideas: raw response", data);
-
-    if (
-      !data ||
-      typeof data !== "object" ||
-      !("response" in data) ||
-      typeof data.response !== "string"
-    ) {
-      throw new Error("Invalid Ollama response format");
-    }
-
-    const parsed: { ideas?: unknown } = JSON.parse(data.response);
-    console.log("Parsed Ollama ideas:", parsed.ideas);
+    console.log("Parsed OpenRouter ideas:", parsed.ideas);
 
 
     if (!Array.isArray(parsed.ideas)) {
@@ -571,7 +615,7 @@ export class OllamaAIProvider
           return true;
         }
 
-        // Ollama may return multiple titles in one sourceTitle.
+        // The AI provider may return multiple titles in one sourceTitle.
         // Match if the AI title begins with a supplied title.
         return (
           aiTitle.startsWith(normalizedShort) &&
@@ -652,7 +696,7 @@ export class OllamaAIProvider
       if (validIdeas.length === 3) break;
     }
 
-    console.log("Valid Ollama ideas:", validIdeas);
+    console.log("Valid OpenRouter ideas:", validIdeas);
 
     return validIdeas;
 
@@ -708,63 +752,7 @@ OUTPUT:
 }
 `;
 
-    const baseUrl = (
-      process.env.OLLAMA_BASE_URL ||
-      "http://127.0.0.1:11434"
-    ).replace(/\/+$/, "");
-
-    const response = await fetch(
-      `${baseUrl}/api/generate`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "llama3.2:1b",
-          format: "json",
-          stream: false,
-          prompt,
-          options: {
-            temperature: 0.3,
-          },
-        }),
-        signal: AbortSignal.timeout(120000),
-      }
-    );
-
-    if (!response.ok) {
-      const errorText = await response.text();
-
-      throw new Error(
-        `Ollama Facebook ideas failed (${response.status}): ${errorText}`
-      );
-    }
-
-    const data: {
-      response?: string;
-    } = await response.json();
-
-    if (
-      typeof data.response !== "string" ||
-      !data.response.trim()
-    ) {
-      throw new Error(
-        "Ollama returned an empty Facebook ideas response."
-      );
-    }
-
-    let parsed: {
-      ideas?: unknown;
-    };
-
-    try {
-      parsed = JSON.parse(data.response);
-    } catch {
-      throw new Error(
-        "Ollama returned invalid JSON for Facebook ideas."
-      );
-    }
+    const parsed = await requestOpenRouterJSON(prompt, 0.3);
 
     if (!Array.isArray(parsed.ideas)) {
       throw new Error(
@@ -972,249 +960,23 @@ ${sourceText}
 """
 `.trim();
 
-    const baseUrl = (
-      process.env.OLLAMA_BASE_URL ||
-      "http://127.0.0.1:11434"
-    ).replace(/\/+$/, "");
+    const result = await requestOpenRouterJSON(prompt, 0.2);
 
-    const response = await fetch(
-      `${baseUrl}/api/generate`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "llama3.2:1b",
-          format: "json",
-          stream: false,
-          prompt,
-          options: {
-            temperature: 0.2,
-          },
-        }),
-        signal: AbortSignal.timeout(120000),
-      }
-    );
+    return validateResult(result as Partial<AIAnalysisResult>);
 
-    if (!response.ok) {
-      const errorText = await response.text();
-
-      throw new Error(
-        `Ollama text analysis failed (${response.status}): ${errorText}`
-      );
-    }
-
-    const data: {
-      response?: string;
-    } = await response.json();
-
-    if (
-      typeof data.response !== "string" ||
-      !data.response.trim()
-    ) {
-      throw new Error(
-        "Ollama returned an empty analysis response."
-      );
-    }
-
-    let result: Partial<AIAnalysisResult>;
-
-    try {
-      result = JSON.parse(data.response);
-    } catch {
-      throw new Error(
-        "Ollama returned invalid JSON for text analysis."
-      );
-    }
-
-    console.log("Ollama text analysis completed.");
-
-    return validateResult(result);
-  }
-
-  // ====================================================
-  // LEGACY TRANSCRIPT METHOD
-  // Temporary compatibility until the API route is updated.
-  // ====================================================
-
-  async analyzeTranscript(
-    transcript: string
-  ): Promise<AIAnalysisResult> {
-    return this.analyzeText({
-      manualText: transcript,
-    });
-  }
-
-  // ====================================================
-  // LEGACY MULTIMODAL METHOD
-  // Temporary compatibility until existing callers are updated.
-  // ====================================================
-
-  async analyzeMultimodalContent(
-    input: {
-      title: string;
-      transcript: string;
-      visualSummary: string;
-    }
-  ): Promise<AIAnalysisResult> {
-    return this.analyzeText({
-      title: input.title,
-      manualText: [
-        input.visualSummary
-          ? `Provided content context:\n${input.visualSummary}`
-          : "",
-        input.transcript
-          ? `Additional supplied text:\n${input.transcript}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-    });
   }
 
   // ====================================================
   // TITLE + DESCRIPTION + MANUAL TEXT ANALYSIS
   // ====================================================
 
-  async analyzeContent(
-    input: {
-      title: string;
-      description?: string | null;
-      manualText?: string;
-    }
-  ): Promise<AIAnalysisResult> {
-    return this.analyzeText({
-      title: input.title,
-      description: input.description,
-      manualText: input.manualText,
-    });
-  }
-
-  // ====================================================
-  // CONTENT REPURPOSING
-  // ====================================================
-
-  async repurposeContent(
-    input: {
-      contentId: string;
-      title: string;
-      description?: string | null;
-      platform: RepurposePlatform;
-    }
-  ): Promise<RepurposedContent> {
-    const platformName =
-      input.platform === "instagram_reels"
-        ? "Instagram Reels"
-        : "YouTube Shorts";
-
-    const prompt = `
-You are a professional short-form video content strategist.
-
-Create one ${platformName} content package for the following existing video.
-
-Original title: ${input.title}
-Original description: ${input.description || "Not provided"}
-
-Rules:
-- Stay faithful to the original title and description.
-- Never invent events, facts, people, quotes, or claims.
-- Make the hook engaging and concise.
-- Make the caption relevant to the source content.
-- Provide relevant hashtags.
-- Include a natural call to action.
-- Return valid JSON only.
-- Do not use Markdown fences.
-
-Return exactly this JSON structure:
-{
-  "title": "Short platform-appropriate title",
-  "hook": "Opening hook",
-  "caption": "Platform-appropriate caption",
-  "hashtags": "#relevant #hashtags",
-  "cta": "Call to action",
-  "reason": "Brief explanation of the platform fit"
-}
-
-Platform-specific guidance:
-${input.platform === "instagram_reels"
-        ? "- Prioritize a short, engaging hook and conversational caption.\n- Use relevant Instagram Reels hashtags."
-        : "- Prioritize a clear, searchable title and a strong opening hook.\n- Use relevant YouTube Shorts hashtags."
-      }
-`;
-
-    const response = await fetch(
-      "http://localhost:11434/api/generate",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "llama3.2:1b",
-          format: "json",
-          stream: false,
-          prompt,
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error(
-        `Ollama repurposing failed: ${response.status}`
-      );
-    }
-
-    const data = await response.json();
-
-    let result: {
-      title?: string;
-      hook?: string;
-      caption?: string;
-      hashtags?: string;
-      cta?: string;
-      reason?: string;
-    };
-
-    try {
-      result = JSON.parse(data.response);
-    } catch {
-      throw new Error(
-        "Ollama returned invalid JSON for repurposing."
-      );
-    }
-
-    const requiredFields = [
-      result.title,
-      result.hook,
-      result.caption,
-      result.hashtags,
-      result.cta,
-      result.reason,
-    ];
-
-    if (
-      requiredFields.some(
-        (value) =>
-          typeof value !== "string" ||
-          value.trim().length === 0
-      )
-    ) {
-      throw new Error(
-        "Ollama returned incomplete repurposed content."
-      );
-    }
-
-    return {
-      contentId: input.contentId,
-      platform: input.platform,
-      title: result.title!.trim(),
-      hook: result.hook!.trim(),
-      caption: result.caption!.trim(),
-      hashtags: result.hashtags!.trim(),
-      cta: result.cta!.trim(),
-      reason: result.reason!.trim(),
-    };
+    async analyzeContent(input: {
+    title: string;
+    description?: string | null;
+    manualText?: string;
+  }): Promise<AIAnalysisResult> {
+    return this.analyzeText(input);
   }
 }
+
 

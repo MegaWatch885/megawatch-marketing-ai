@@ -1,27 +1,20 @@
 
 import { MockAIProvider } from "./mock-provider";
-import { OllamaAIProvider } from "./ollama-provider";
-import type {
-  AIProvider,
-  ContentRepurposingProvider,
-} from "./provider";
+import { OpenRouterAIProvider } from "./openrouter-provider";
+import type { AIProvider } from "./provider";
 
-export function getAIProvider(): AIProvider &
-  ContentRepurposingProvider {
-  const provider =
-    process.env.NEXT_PUBLIC_AI_PROVIDER || "mock";
+export function getAIProvider(): AIProvider {
+  const provider = process.env.AI_PROVIDER || "openrouter";
 
-  console.log("🔥 AI PROVIDER:", provider);
-
-  switch (provider) {
-    case "ollama":
-      console.log("🔥 USING OLLAMA PROVIDER");
-      return new OllamaAIProvider();
-
-    case "mock":
-    default:
-      console.log("🔥 USING MOCK PROVIDER");
-      return new MockAIProvider() as AIProvider &
-        ContentRepurposingProvider;
+  if (provider === "mock") {
+    console.log("Using Mock AI Provider");
+    return new MockAIProvider();
   }
+
+  if (provider !== "openrouter") {
+    throw new Error(`Unsupported AI provider: ${provider}`);
+  }
+
+  console.log("Using OpenRouter AI Provider");
+  return new OpenRouterAIProvider();
 }

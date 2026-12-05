@@ -1,3 +1,4 @@
+import "server-only";
 
 import {
     getCategoryConfig,
@@ -5,18 +6,11 @@ import {
     type CategoryField,
 } from "@/lib/ai/category-fields";
 
-const OLLAMA_BASE_URL =
-    process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";
-
-const OLLAMA_MODEL = "qwen2.5:3b";
-
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
 const OPENROUTER_MODEL =
     process.env.OPENROUTER_MODEL ||
     "nvidia/nemotron-3.5-super-vl:free";
 
-const AI_AUTOFILL_PROVIDER =
-    (process.env.AI_AUTOFILL_PROVIDER || "ollama").toLowerCase();
 
 export interface ContentAutoFillInput {
     category: string;
@@ -42,7 +36,7 @@ export interface ContentAutoFillResult {
     caption: string;
     ratingType: string;
     ratingValue: number | null;
-    ratingSource: string
+    ratingSource: string;
     hashtags: string;
     tags: string;
     hook: string;
@@ -235,53 +229,6 @@ async function generateWithOpenRouter(
         }
 
         return result.choices[0].message.content;
-    } finally {
-        clearTimeout(timeout);
-    }
-}
-
-async function generateWithOllama(
-    prompt: string
-): Promise<string> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 180000);
-
-    try {
-        const baseUrl = OLLAMA_BASE_URL.replace(/\/+$/, "");
-
-        const response = await fetch(`${baseUrl}/api/generate`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-                model: OLLAMA_MODEL,
-                prompt,
-                stream: false,
-                format: "json",
-                options: {
-                    temperature: 0.2,
-                    num_ctx: 3072,
-                    num_predict: 800,
-                },
-            }),
-            signal: controller.signal,
-            cache: "no-store",
-        });
-
-        const result: unknown = await response.json();
-
-        if (!response.ok) {
-            throw new Error(
-                `Ollama request failed with status ${response.status}.`
-            );
-        }
-
-        if (!isRecord(result) || typeof result.response !== "string") {
-            throw new Error("Ollama returned an invalid response.");
-        }
-
-        return result.response;
     } finally {
         clearTimeout(timeout);
     }
@@ -526,47 +473,14 @@ For tags:
 
 
 `;
+    const response = await generateWithOpenRouter(prompt);
 
+    const parsed = parseAIResponse(response);
 
-    let parsed: unknown;
-
-    if (AI_AUTOFILL_PROVIDER === "openrouter") {
-        try {
-            console.log(
-                "AI Auto-Fill provider: OpenRouter",
-                OPENROUTER_MODEL
-            );
-
-            const response = await generateWithOpenRouter(prompt);
-            parsed = parseAIResponse(response);
-
-            if (!isRecord(parsed)) {
-                throw new Error("OpenRouter returned invalid JSON structure.");
-            }
-        } catch (openRouterError) {
-            console.error(
-                "OpenRouter failed. Trying Ollama fallback:",
-                openRouterError
-            );
-
-            const response = await generateWithOllama(prompt);
-            parsed = parseAIResponse(response);
-
-            if (!isRecord(parsed)) {
-                throw new Error("Ollama returned invalid JSON structure.");
-            }
-        }
-    } else if (AI_AUTOFILL_PROVIDER === "ollama") {
-        console.log("AI Auto-Fill provider: Ollama");
-
-        const response = await generateWithOllama(prompt);
-        parsed = parseAIResponse(response);
-
-        if (!isRecord(parsed)) {
-            throw new Error("Ollama returned invalid JSON structure.");
-        }
-    } else {
-        throw new Error("Invalid AI Auto-Fill provider configuration.");
+    if (!isRecord(parsed)) {
+        throw new Error(
+            "OpenRouter returned an invalid JSON structure."
+        );
     }
 
 

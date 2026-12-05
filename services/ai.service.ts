@@ -25,7 +25,7 @@ export async function generateAI(
     title,
   });
 
-  console.log("🔥 OLLAMA/AI RESULT:", result);
+  console.log("AI analysis completed.");
 
   const { data, error } = await supabase
     .from("content_ai")
@@ -259,3 +259,19 @@ export async function generateSuggestedFacebookPosts(
       })),
   });
 }
+
+
+export type AIProviderName =
+  | "openrouter"
+  | "mock";
+
+export type AIProviderSelection = {
+  provider: AIProviderName;
+  model?: string;
+};
+
+export type AIModelOption = {
+  id: string;
+  name: string;
+  provider: AIProviderName;
+};
